@@ -210,7 +210,19 @@ export async function totp(input, time = Date.now()) {
 
 // ---------- CSV import/export ----------
 
-export function parseCsv(text) {
+// Detects the separator from the header line: German Excel saves CSV with ';', others with ',' or tabs.
+function detectDelimiter(text) {
+  const first = text.split(/\r?\n/, 1)[0] || '';
+  let best = ',', max = -1;
+  for (const d of [',', ';', '\t']) {
+    let n = 0, q = false;
+    for (const ch of first) { if (ch === '"') q = !q; else if (ch === d && !q) n++; }
+    if (n > max) { max = n; best = d; }
+  }
+  return best;
+}
+
+export function parseCsv(text, delim = detectDelimiter(text)) {
   const rows = [];
   let row = [], field = '', q = false;
   for (let i = 0; i < text.length; i++) {
@@ -220,7 +232,7 @@ export function parseCsv(text) {
         if (text[i + 1] === '"') { field += '"'; i++; } else q = false;
       } else field += c;
     } else if (c === '"') q = true;
-    else if (c === ',') { row.push(field); field = ''; }
+    else if (c === delim) { row.push(field); field = ''; }
     else if (c === '\n' || c === '\r') {
       if (c === '\r' && text[i + 1] === '\n') i++;
       row.push(field); rows.push(row); row = []; field = '';
@@ -246,6 +258,7 @@ export function entriesFromCsv(text) {
     folder: col('grouping', 'folder', 'group', 'category'),
     fav: col('fav', 'favorite'),
     type: col('type'),
+    owner: col('owner', 'person', 'belongs to'),
   };
   const get = (r, i) => (i >= 0 && r[i] != null ? r[i] : '').trim();
   const now = Date.now();
@@ -265,20 +278,21 @@ export function entriesFromCsv(text) {
       notes: get(r, c.notes),
       folder: get(r, c.folder).replace(/\\/g, '/'),
       favorite: ['1', 'true', 'yes'].includes(get(r, c.fav).toLowerCase()),
+      ownerName: get(r, c.owner),
       createdAt: now,
       updatedAt: now,
     };
   });
 }
 
-export function entriesToCsv(entries) {
+export function entriesToCsv(entries, ownerName = () => '') {
   const esc = (v) => {
     const s = String(v ?? '');
     return /[",\r\n]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s;
   };
-  const head = ['url', 'username', 'password', 'totp', 'extra', 'name', 'grouping', 'fav'];
+  const head = ['url', 'username', 'password', 'totp', 'extra', 'name', 'grouping', 'fav', 'owner'];
   const lines = entries.map((e) => [e.type === 'note' ? 'http://sn' : e.url, e.username, e.password, e.totp,
-    e.notes, e.name, e.folder, e.favorite ? 1 : 0].map(esc).join(','));
+    e.notes, e.name, e.folder, e.favorite ? 1 : 0, ownerName(e.owner)].map(esc).join(','));
   return [head.join(','), ...lines].join('\r\n');
 }
 

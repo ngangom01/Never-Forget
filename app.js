@@ -17,12 +17,14 @@ const DEFAULT_SETTINGS = {
   clipClearSec: 30,
   gen: { length: 20, lower: true, upper: true, digits: true, symbols: true, avoidAmbiguous: false },
   lastBackupAt: 0,
+  people: [{ id: 'u1', name: 'User 1' }, { id: 'u2', name: 'User 2' }],
+  siteIcons: true,
 };
 
 const S = {
   vk: null, file: null, data: null,
   view: 'list', selectedId: null, editing: null,
-  query: '', filter: 'all', reveal: false,
+  query: '', filter: 'all', owner: 'all', reveal: false,
   lastActivity: Date.now(), hiddenAt: 0,
   sync: { status: 'idle', error: '' }, recoveryCode: null,
   timers: { clip: null, totp: null, toast: null, sync: null, syncLoop: null },
@@ -60,6 +62,9 @@ const ICONS = {
   star: 'M12 2l3 7h7l-5.5 4.5 2 7.5-6.5-4.5-6.5 4.5 2-7.5L2 9h7z',
   link: 'M14 3h7v7M10 14L21 3M21 14v7H3V3h7',
   key: 'M15 7a4 4 0 1 1-3.9 4.9L3 20v-3l1-1h2v-2h2l1.1-1.1A4 4 0 0 1 15 7zM16 9h.01',
+  note: 'M6 3h9l4 4v14H6zM14 3v5h5M9 13h7M9 17h5',
+  sun: 'M12 17a5 5 0 1 0 0-10 5 5 0 0 0 0 10zM12 1v2M12 21v2M4.2 4.2l1.4 1.4M18.4 18.4l1.4 1.4M1 12h2M21 12h2M4.2 19.8l1.4-1.4M18.4 5.6l1.4-1.4',
+  moon: 'M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z',
   sync: 'M21 12a9 9 0 0 1-15.5 6.2M3 12a9 9 0 0 1 15.5-6.2M21 4v5h-5M3 20v-5h5',
 };
 function icon(name) {
@@ -102,6 +107,7 @@ function normalizeData(d) {
   data.entries = Array.isArray(data.entries) ? data.entries : [];
   data.settings = { ...DEFAULT_SETTINGS, ...(data.settings || {}) };
   data.settings.gen = { ...DEFAULT_SETTINGS.gen, ...(data.settings.gen || {}) };
+  if (!Array.isArray(data.settings.people) || data.settings.people.length !== 2) data.settings.people = structuredClone(DEFAULT_SETTINGS.people);
   return data;
 }
 function onUnlocked(file, r) {
@@ -271,13 +277,61 @@ function safeHref(url) {
   const u = /^[a-z][a-z0-9+.-]*:/i.test(url) ? url : `https://${url}`;
   try { const p = new URL(u); return ['http:', 'https:'].includes(p.protocol) ? p.href : null; } catch { return null; }
 }
+// Item icon: the website's own icon when enabled and available, otherwise a key (or note) symbol.
 function avatar(e) {
-  const label = (e.name || '?').trim()[0]?.toUpperCase() || '?';
   let hsh = 0; for (const ch of e.name || '') hsh = (hsh * 31 + ch.charCodeAt(0)) >>> 0;
-  const el = h('div', { class: 'avatar' }, e.type === 'note' ? '✎' : label);
+  const fallback = icon(e.type === 'note' ? 'note' : 'key');
+  const el = h('div', { class: 'avatar' }, fallback);
   el.style.setProperty('--h', String(hsh % 360)); // CSSOM is allowed under our strict CSP, style attributes are not
+  const href = e.type !== 'note' && S.data?.settings.siteIcons ? safeHref(e.url) : null;
+  if (href && href.startsWith('https://') && !/^https:\/\/[^/]*\.(local|lan|home)\b|^https:\/\/(\d+\.){3}\d+/.test(href)) {
+    const origin = new URL(href).origin;
+    const tries = [`${origin}/apple-touch-icon.png`, `${origin}/favicon.ico`];
+    const img = h('img', { alt: '', loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer' });
+    img.addEventListener('load', () => { if (img.naturalWidth >= 16) { el.classList.add('has-img'); el.replaceChildren(img); } });
+    img.addEventListener('error', () => { tries.shift(); if (tries.length) img.src = tries[0]; });
+    img.src = tries[0];
+  }
   return el;
 }
+
+// ---------- people (whose account is it?) ----------
+const people = () => S.data.settings.people;
+const personName = (id) => (id ? people().find((p) => p.id === id)?.name || 'Shared' : 'Shared');
+function ownerFromImport(e, counts) {
+  const ps = people();
+  const byName = (n) => ps.find((p) => p.name.toLowerCase() === n.toLowerCase());
+  let owner = '';
+  const raw = (e.ownerName || '').trim();
+  const parts = (e.folder || '').split('/');
+  const last = parts.length > 1 ? parts[parts.length - 1].trim() : '';
+  if (last && (byName(last) || counts?.has(last.toLowerCase()))) { e.folder = parts.slice(0, -1).join('/'); if (!raw) e.ownerName = last; }
+  const name = (e.ownerName || '').trim();
+  if (name && !/^(shared|both|family|all)$/i.test(name)) owner = byName(name)?.id || '';
+  delete e.ownerName;
+  e.owner = owner;
+  return e;
+}
+
+// ---------- theme ----------
+const THEME = 'nf.theme';
+function currentTheme() {
+  const t = localStorage.getItem(THEME) || 'system';
+  return t === 'system' ? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : t;
+}
+function applyTheme() {
+  const t = localStorage.getItem(THEME) || 'system';
+  if (t === 'system') delete document.documentElement.dataset.theme; else document.documentElement.dataset.theme = t;
+  document.querySelector('meta[name="theme-color"]')?.setAttribute('content', currentTheme() === 'light' ? '#f5f6f8' : '#0f1115');
+}
+function toggleTheme() {
+  localStorage.setItem(THEME, currentTheme() === 'light' ? 'dark' : 'light');
+  applyTheme();
+  render();
+}
+const themeBtn = () => iconBtn(currentTheme() === 'light' ? 'moon' : 'sun', 'Switch light or dark theme', toggleTheme);
+applyTheme();
+matchMedia('(prefers-color-scheme: light)').addEventListener('change', () => { applyTheme(); });
 
 function strengthMeter(pw) {
   const s = C.strength(pw);
@@ -362,7 +416,8 @@ function setupScreen() {
   };
 
   setTimeout(() => pw.focus(), 0);
-  return h('main', { class: 'auth' }, brand(),
+  return h('main', { class: 'auth' },
+    h('div', { class: 'auth-corner' }, themeBtn()), brand(),
     h('p', { class: 'muted center' }, 'Your passwords are encrypted twice on this device before they go anywhere. Only you can open them.'),
     Sync.configured() && h('button', { class: 'btn primary block', type: 'button', onClick: () => Sync.startAuth('restore') },
       'I already have a vault: get it from Google Drive'),
@@ -464,7 +519,9 @@ function lockScreen(file) {
 
   if (!canPasskey) setTimeout(() => pw.focus(), 0);
   if (twoFactor) btn.classList.replace('ghost', 'primary');
-  return h('main', { class: 'auth' }, brand(),
+  return h('main', { class: 'auth lock' },
+    h('div', { class: 'auth-corner' }, themeBtn()),
+    h('div', { class: 'auth-top' }, brand()),
     canPasskey && h('button', { class: 'btn primary block big', type: 'button', onClick: passkeyUnlock }, icon('key'), ' Unlock with passkey'),
     h('form', { class: 'card stack', onSubmit },
       twoFactor && h('p', { class: 'muted small' }, 'Two-factor unlock is on: enter your master password, then confirm with your passkey (Face ID or fingerprint).'),
@@ -540,9 +597,16 @@ function listView() {
   const drawChips = () => chipsEl.replaceChildren(...filters.map(([k, label]) =>
     h('button', { class: `chip ${S.filter === k ? 'on' : ''}`, type: 'button', onClick: () => { S.filter = k; drawChips(); drawList(); } }, label)));
 
+  const ownerEl = h('div', { class: 'segmented', role: 'tablist', 'aria-label': 'Whose items' });
+  const owners = [['all', 'All'], ...people().map((p) => [p.id, p.name]), ['shared', 'Shared']];
+  const drawOwners = () => ownerEl.replaceChildren(...owners.map(([k, label]) =>
+    h('button', { class: S.owner === k ? 'on' : '', type: 'button', role: 'tab', 'aria-selected': String(S.owner === k),
+      onClick: () => { S.owner = k; drawOwners(); drawList(); } }, label)));
   const drawList = () => {
     const q = S.query.trim().toLowerCase();
     let items = entries.filter((e) => {
+      if (S.owner === 'shared' && e.owner) return false;
+      if (S.owner !== 'all' && S.owner !== 'shared' && e.owner !== S.owner) return false;
       if (S.filter === 'fav' && !e.favorite) return false;
       if (S.filter === 'login' && e.type === 'note') return false;
       if (S.filter === 'note' && e.type !== 'note') return false;
@@ -566,7 +630,7 @@ function listView() {
         avatar(e),
         h('div', { class: 'item-text' },
           h('strong', {}, e.name, e.favorite && h('span', { class: 'star', 'aria-label': 'favorite' }, ' ★')),
-          h('small', {}, e.totp && h('span', { class: 'tag' }, '2FA'), e.type === 'note' ? 'Secure note' : e.username || hostOf(e.url) || ''))),
+          h('small', {}, S.owner === 'all' && e.owner !== 'u1' && h('span', { class: 'tag owner' }, personName(e.owner)), e.totp && h('span', { class: 'tag' }, '2FA'), e.type === 'note' ? 'Secure note' : e.username || hostOf(e.url) || ''))),
       e.type !== 'note' && e.password && iconBtn('copy', `Copy password for ${e.name}`, () => copy(e.password, 'Password')))));
   };
 
@@ -579,16 +643,17 @@ function listView() {
   const hc = healthCounts();
   const st = S.data.settings;
   const pkCount = V.passkeySlots(S.file).length;
-  drawChips(); drawList();
+  drawOwners(); drawChips(); drawList();
 
   return h('div', { class: 'screen' },
     topbar('Never Forget', { actions: [
+      themeBtn(),
       iconBtn('dice', 'Password generator', () => go('generator')),
       iconBtn('gear', 'Settings', () => go('settings')),
       iconBtn('lock', 'Lock now', () => lock()),
     ] }),
     h('div', { class: 'content' },
-      search, chipsEl,
+      ownerEl, search, chipsEl,
       syncOn() && h('button', { class: 'sync-line', type: 'button', 'data-sync-status': '', onClick: () => (S.sync.status === 'auth' ? Sync.startAuth('sync') : go('settings')) }, syncStatusText()),
       !pkCount && P.passkeysAvailable() && entries.length > 0 && h('button', { class: 'banner', type: 'button', onClick: () => go('settings') }, 'Unlock faster with Face ID or fingerprint: add a passkey.'),
       Sync.configured() && !syncOn() && entries.length > 0 && h('button', { class: 'banner warn', type: 'button', onClick: () => go('settings') }, 'This vault only lives on this device. Turn on sync to keep it on all your devices.'),
@@ -614,6 +679,7 @@ function newEntry(type) {
       id: C.randomId(), type, name: '', url: '', username: '',
       password: type === 'login' ? C.generatePassword(S.data.settings.gen) : '',
       totp: '', notes: '', folder: '', favorite: false, isNew: true,
+      owner: S.owner === 'all' ? 'u1' : S.owner === 'shared' ? '' : S.owner,
     },
   });
 }
@@ -677,7 +743,7 @@ function detailView() {
         }),
         e.notes && h('div', { class: 'frow' }, h('div', { class: 'flabel' }, e.type === 'note' ? 'Note' : 'Notes'),
           h('div', { class: 'fval-row' }, h('pre', { class: 'fval notes' }, e.notes), iconBtn('copy', 'Copy notes', () => copy(e.notes, 'Notes')))),
-        h('p', { class: 'meta' }, `Last edited ${fmtDate(e.updatedAt)}`)),
+        h('p', { class: 'meta' }, `${personName(e.owner)} · last edited ${fmtDate(e.updatedAt)}`)),
       h('div', { class: 'row' },
         h('button', { class: 'btn primary grow', type: 'button', onClick: () => go('edit', { editing: { ...e } }) }, 'Edit'),
         h('button', { class: 'btn ghost danger-text', type: 'button', onClick: del }, 'Delete'))));
@@ -704,6 +770,9 @@ function editView() {
   const fav = h('input', { type: 'checkbox', checked: e.favorite });
   fav.addEventListener('change', () => { e.favorite = fav.checked; });
   const folders = [...new Set(live().map((x) => x.folder).filter(Boolean))].sort();
+  const ownerSel = h('select', { class: 'input', id: 'f-owner' },
+    [...people().map((p) => [p.id, p.name]), ['', 'Shared']].map(([v, l]) => h('option', { value: v, selected: (e.owner || '') === v }, l)));
+  ownerSel.addEventListener('change', () => { e.owner = ownerSel.value; });
 
   const onSubmit = async (ev) => {
     ev.preventDefault();
@@ -748,6 +817,7 @@ function editView() {
         }) }, 'Scan QR'))),
       label('Folder', h('div', {}, input('folder', { list: 'folders', placeholder: 'e.g. Work' }), h('datalist', { id: 'folders' }, folders.map((f) => h('option', { value: f }))))),
       label(isNote ? 'Note' : 'Notes', input('notes', { multiline: true, rows: isNote ? 8 : 3 })),
+      label('Belongs to', ownerSel),
       h('label', { class: 'check' }, fav, h('span', {}, 'Favorite')),
       err,
       h('div', { class: 'row' },
@@ -1068,6 +1138,18 @@ function settingsView() {
     if (!f) return;
     const incoming = C.entriesFromCsv(f.text);
     if (!incoming.length) return toast('No entries found in that CSV', 'bad');
+    // Names in an "owner" column fill the two people slots if they still have their default names.
+    const ps = people();
+    const known = new Set(ps.map((p) => p.name.toLowerCase()));
+    const tally = new Map();
+    for (const e of incoming) {
+      const n = (e.ownerName || '').trim();
+      if (n && !/^(shared|both|family|all)$/i.test(n) && !known.has(n.toLowerCase())) tally.set(n, (tally.get(n) || 0) + 1);
+    }
+    const free = ps.filter((p) => /^User \d$/.test(p.name));
+    [...tally.entries()].sort((a, b) => b[1] - a[1]).slice(0, free.length).forEach(([n], i) => { free[i].name = n; });
+    const lower = new Set(people().map((p) => p.name.toLowerCase()));
+    incoming.forEach((e) => ownerFromImport(e, lower));
     const sig = (e) => `${e.name}\u0000${e.username}\u0000${e.password}\u0000${e.url}`;
     const have = new Set(live().map(sig));
     const fresh = incoming.filter((e) => !have.has(sig(e)));
@@ -1088,7 +1170,7 @@ function settingsView() {
     });
     if (!r) return;
     try { await verifyIdentity(r.pw); } catch { return toast('Wrong master password or passkey', 'bad'); }
-    download(`never-forget-export-${today()}.csv`, C.entriesToCsv(live()), 'text/csv');
+    download(`never-forget-export-${today()}.csv`, C.entriesToCsv(live(), (id) => personName(id)), 'text/csv');
   };
   const eraseAll = async () => {
     const r = await modal({ title: 'Erase vault from this device?', text: 'Type ERASE to delete the vault in this browser. Google Drive and backup copies are not affected.', fields: [{ name: 'c', placeholder: 'ERASE' }], ok: 'Erase', danger: true });
@@ -1098,11 +1180,28 @@ function settingsView() {
     lock('Vault erased from this device');
   };
 
+  const nameInput = (p) => {
+    const el = h('input', { class: 'input', value: p.name, maxlength: 24, autocomplete: 'off' });
+    el.addEventListener('change', async () => { p.name = el.value.trim() || p.name; await save(); toast('Saved'); });
+    return el;
+  };
+  const themeSel = h('select', { class: 'input' }, [['system', 'Match my device'], ['light', 'Light'], ['dark', 'Dark']]
+    .map(([v, l]) => h('option', { value: v, selected: (localStorage.getItem(THEME) || 'system') === v }, l)));
+  themeSel.addEventListener('change', () => { localStorage.setItem(THEME, themeSel.value); applyTheme(); });
+  const iconsCb = h('input', { type: 'checkbox', checked: st.siteIcons });
+  iconsCb.addEventListener('change', async () => { st.siteIcons = iconsCb.checked; await save(); });
+
   const n = live().length;
   const pw = S.file.slots.find((s) => (s.type === 'password' || s.type === 'twofactor') && !s.removed);
   return h('div', { class: 'screen' },
     topbar('Settings', { backTo: 'list' }),
     h('div', { class: 'content stack' },
+      h('div', { class: 'card stack' }, h('h2', {}, 'People'),
+        h('p', { class: 'muted small' }, 'Each item can belong to one of you or be shared. Use the switch at the top of the list to see only one person\'s items.'),
+        people().map((p, i) => h('label', { class: 'field' }, h('span', {}, `Person ${i + 1}`), nameInput(p)))),
+      h('div', { class: 'card stack' }, h('h2', {}, 'Appearance'),
+        h('label', { class: 'field' }, h('span', {}, 'Theme'), themeSel),
+        h('label', { class: 'check' }, iconsCb, h('span', {}, 'Show website icons. Icons load directly from each website, so those sites can see that this device opened the app. Items without an icon show a key.'))),
       h('div', { class: 'card stack' }, h('h2', {}, 'Passkeys'),
         h('p', { class: 'muted small' }, 'Unlock with Face ID, Touch ID or your fingerprint. Add one passkey from an Apple device (syncs to your iPhone, iPad and Mac) and one from Chrome or your Pixel (syncs through Google to your Pixel and PC).'),
         pks.length ? h('div', { class: 'list' }, pks.map((s) => h('div', { class: 'item' },

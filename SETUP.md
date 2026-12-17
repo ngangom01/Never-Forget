@@ -25,7 +25,9 @@ Protect the GitHub account with a **passkey or 2FA**: whoever controls the repo 
 3. **Store the recovery key** offline (print it or write it down).
 4. Settings → **Add a passkey on this device** (Face ID).
 5. Settings → **Turn on Google Drive sync** → sign in with Google.
-6. Settings → **Import CSV** to bring in your LastPass export, then delete the CSV file.
+6. Settings → **Import CSV**: in Excel use *File → Save As → CSV UTF-8* (comma or semicolon both work).
+   Columns are matched by their header names: `url, name, grouping, fav, owner, username, password, totp, extra`; any other column is ignored.
+   The `owner` column fills the two people (e.g. Shakti / Roshni); "Shared" or empty means shared. Delete the CSV afterwards.
 
 ## 4. Every other device
 Open the app → **I already have a vault: get it from Google Drive** → sign in → unlock with master password (or the Apple passkey on iPad/Mac).
