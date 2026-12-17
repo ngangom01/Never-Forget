@@ -171,6 +171,41 @@ try:
             Cc.click('.modal button[type=submit]')  # confirm replace
             Cc.fill('.modal input', MP); Cc.click('.modal button[type=submit]')
             Cc.wait_for_selector('#recovery-code')
+        # --- 2FA: add a website 2FA key from a QR screenshot, then two-factor unlock ---
+        D = device(b, 'D')
+        D.goto(BASE)
+        D.fill('#m1', MP); D.fill('#m2', MP); D.check('#ack'); D.click('text=Create vault')
+        D.wait_for_selector('#recovery-code'); dcode = D.inner_text('#recovery-code').strip()
+        D.check('.check input'); D.click('button:text-is("Continue")')
+        D.click('.fab'); D.click('text=Login (website or app)')
+        D.click('button:text-is("Scan QR")'); D.wait_for_selector('text=Scan 2FA QR code')
+        with D.expect_file_chooser() as fc:
+            D.click('text=Choose screenshot')
+        fc.value.set_files(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'qr-sample.png'))
+        D.wait_for_selector('.toast:text-is("2FA key added")')
+        assert D.input_value('#f-name') == 'GitLab' and D.input_value('#f-username') == 'me@example.com'
+        D.screenshot(path=f'{shots}/v2-7-qr-filled.png')
+        D.click('button:has-text("Save")'); D.wait_for_selector('text=One-time code')
+        back(D); D.click('button.chip:text-is("2FA codes")'); assert D.locator('.item').count() == 1
+        D.click('[aria-label="Settings"]'); D.click('text=Set up 2FA on this device')
+        D.fill('.modal input', MP); D.click('.modal button[type=submit]')
+        D.wait_for_selector('.toast:text-is("Two-factor unlock is ready on this device")')
+        D.click('text=Turn on two-factor unlock'); D.click('.modal button[type=submit]')
+        D.wait_for_selector('text=Turn off two-factor unlock')
+        D.screenshot(path=f'{shots}/v2-8-2fa-settings.png', full_page=True)
+        back(D); D.click('[aria-label="Lock now"]')
+        D.wait_for_selector('text=Two-factor unlock is on')
+        assert D.locator('text=Unlock with passkey').count() == 0
+        D.screenshot(path=f'{shots}/v2-9-2fa-lock.png')
+        D.fill('#unlock', 'Wrong-Password-123'); D.click('button:text-is("Unlock (password + passkey)")')
+        D.wait_for_selector('text=Wrong master password or passkey.')
+        D.fill('#unlock', MP); D.click('button:text-is("Unlock (password + passkey)")'); D.wait_for_selector('text=GitLab')
+        D.click('[aria-label="Lock now"]'); D.click('text=Use recovery key'); D.fill('.modal input', dcode); D.click('.modal button[type=submit]')
+        D.wait_for_selector('text=GitLab')
+        D.click('[aria-label="Settings"]'); D.click('text=Turn off two-factor unlock')
+        ins = D.locator('.modal input'); ins.nth(0).fill(MP); ins.nth(1).fill(MP); D.click('.modal button[type=submit]')
+        D.wait_for_selector('text=Two-factor unlock is off'); back(D); D.click('[aria-label="Lock now"]')
+        unlock_pw(D); D.wait_for_selector('text=GitLab')
         b.close()
 finally:
     srv.terminate()

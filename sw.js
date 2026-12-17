@@ -2,9 +2,9 @@
 // The app runs from this cache. A new version is downloaded in the background but only takes over
 // when you tap "Install", so changed code on the host can never silently replace the app you unlock with.
 // The vault itself lives in localStorage, never in this cache.
-const CACHE = 'never-forget-v2.0.0';
+const CACHE = 'never-forget-v2.1.0';
 const SHELL = ['./', './index.html', './app.js', './crypto.js', './vault.js', './passkey.js', './sync.js', './config.js',
-  './vendor/crypto-libs.js', './styles.css', './manifest.json', './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png'];
+  './vendor/crypto-libs.js', './vendor/qr.js', './styles.css', './manifest.json', './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png'];
 
 self.addEventListener('install', (e) => {
   e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' })))));

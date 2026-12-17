@@ -7,7 +7,8 @@ A personal, LastPass-style password manager that runs on iPhone, iPad, Pixel, Ma
 - **Auto sync** through a hidden app folder in your Google Drive (Google only ever sees encrypted data)
 - **Raspberry Pi backups**: a Home Assistant add-on keeps 30 days of encrypted versions
 - **Works offline**: every device keeps its own encrypted copy, and changes sync when back online
-- Built-in authenticator (2FA) codes, password generator, security check, LastPass/Bitwarden/Chrome CSV import
+- **2FA**: optional two-factor unlock (master password + passkey together), plus built-in authenticator codes for your websites, added by scanning the QR code with the camera or from a screenshot
+- Password generator, security check, LastPass/Bitwarden/Chrome CSV import
 
 App: **https://ngangom01.github.io/Never-Forget/** · First-time setup: **[SETUP.md](SETUP.md)**
 
@@ -17,6 +18,7 @@ App: **https://ngangom01.github.io/Never-Forget/** · First-time setup: **[SETUP
 master password ──Argon2id (64 MiB)──┐
 Apple passkey  ──PRF──HKDF───────────┤  each unwraps the same
 Google passkey ──PRF──HKDF───────────┤  random 256-bit Vault Key
+password + passkey (2FA mode) ──────┤
 recovery key   ──HKDF────────────────┘
                                          │
                        HKDF ┌────────────┴────────────┐ HKDF
@@ -35,7 +37,8 @@ recovery key   ──HKDF────────────────┘
 | Tamper detection | Both layers and every key slot are authenticated; changed files fail to open |
 | Network | Strict Content-Security-Policy: only the app's own files run, and the only allowed connection is the Google Drive API |
 | Code updates | New versions install only when you tap **Install**, so changed code on the host can't silently swap in |
-| Third-party code | Only two audited crypto libraries, bundled in `vendor/` ([@noble/ciphers](https://github.com/paulmillr/noble-ciphers) 1.3.0, [hash-wasm](https://github.com/Daninet/hash-wasm) 4.13.0). Nothing loads from other sites |
+| Two-factor unlock | Optional. The key needs Argon2id(password) **and** the passkey's PRF secret combined; either alone is useless |
+| Third-party code | Bundled in `vendor/`: audited crypto ([@noble/ciphers](https://github.com/paulmillr/noble-ciphers) 1.3.0, [hash-wasm](https://github.com/Daninet/hash-wasm) 4.13.0) and the [jsQR](https://github.com/cozmo/jsQR) 1.4.0 QR decoder. Nothing loads from other sites |
 | Rendering | Vault content is always shown as text; only http/https links open |
 
 **Not protected against:** malware on an unlocked device, someone who has your master password, or losing your master

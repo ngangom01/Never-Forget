@@ -49,4 +49,15 @@ assert.equal(V.passkeySlots({ slots: merged }).length, 0);
 const s1 = await V.seal(vk, data), s2 = await V.seal(vk, data);
 assert.notEqual(s1.nonce, s2.nonce);
 assert.ok(V.isVaultFile(file));
+// two-factor slot: needs password AND passkey
+const prf2 = crypto.getRandomValues(new Uint8Array(32));
+let tf = V.upsertSlot(f2, await V.makeTwoFactorSlot(vk, 'Lantern-Quiet-Harbor-27', { credId: 'tfcred_ZZZZZZZZZZZZZZZZZZZZZZ', prfSalt: b64.to(new Uint8Array(32)), label: 'Pixel', prf: prf2.slice() }));
+tf = V.removeSlot(V.removeSlot(tf, 'password'), V.passkeySlots(tf)[0].id);
+assert.ok(V.requiresTwoFactor(tf));
+await assert.rejects(V.unlockWithPassword(tf, 'Lantern-Quiet-Harbor-27'));
+await assert.rejects(V.unlockWithPasskey(tf, 'cred_ABC-123_xyzxyzxyzxyzxyz', prf.slice()));
+await assert.rejects(V.unlockWithTwoFactor(tf, 'wrong-password', 'tfcred_ZZZZZZZZZZZZZZZZZZZZZZ', prf2.slice()), /WRONG_KEY/);
+await assert.rejects(V.unlockWithTwoFactor(tf, 'Lantern-Quiet-Harbor-27', 'tfcred_ZZZZZZZZZZZZZZZZZZZZZZ', new Uint8Array(32)), /WRONG_KEY/);
+assert.deepEqual((await V.unlockWithTwoFactor(tf, 'Lantern-Quiet-Harbor-27', 'tfcred_ZZZZZZZZZZZZZZZZZZZZZZ', prf2.slice())).data, data);
+assert.deepEqual((await V.unlockWithRecovery(tf, recoveryCode)).data, data);
 console.log('All vault v2 tests passed');

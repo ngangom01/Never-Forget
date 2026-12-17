@@ -144,3 +144,7 @@ textarea.input { resize: vertical; }
   #recovery-code, #recovery-code * { visibility: visible; }
   #recovery-code { position: absolute; top: 2cm; left: 2cm; font-size: 18pt; color: #000; background: none; }
 }
+
+.tag { display: inline-block; font-size: .7rem; font-weight: 700; padding: 0 .35rem; margin-right: .35rem; border-radius: 4px; background: var(--surface2); color: var(--text); border: 1px solid var(--line); vertical-align: 1px; }
+.qr-video { width: 100%; max-height: 50vh; border-radius: 10px; background: #000; object-fit: cover; }
+.with-btns .btn { white-space: nowrap; }

@@ -32,6 +32,15 @@ Open the app → **I already have a vault: get it from Google Drive** → sign i
 - **Pixel or Chrome on the PC:** Settings → **Add a passkey on this device** and save it to *Google Password Manager*. It then works on both.
 - Install the app: Pixel (Chrome ⋮ → *Install app*), Mac/PC (install icon in the address bar), iPad (Share → *Add to Home Screen*).
 
+## Optional: two-factor unlock (2FA)
+Settings → **Two-factor unlock** → *Set up 2FA on this device* on an Apple device (iPhone) **and** on your Pixel or Chrome on the PC,
+then tap *Turn on two-factor unlock*. Unlocking then needs your master password and a passkey together.
+If you turn it on before setting up the second ecosystem, unlock that device once with the recovery key and set it up there.
+
+## Adding 2FA codes for your websites
+When a website shows a 2FA QR code: open or create its login → **Scan QR** (camera), or take a screenshot and use *Choose screenshot*.
+The 6-digit code then appears on the item, and the **2FA codes** filter lists them all.
+
 ## 5. Raspberry Pi backups (Home Assistant)
 1. Home Assistant → **Settings → Add-ons → Add-on Store → ⋮ → Repositories** → add
    `https://github.com/ngangom01/Never-Forget` → close.

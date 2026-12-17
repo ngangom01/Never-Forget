@@ -399,7 +399,9 @@ function recoveryView() {
 function lockScreen(file) {
   const pw = h('input', { class: 'input', type: 'password', autocomplete: 'off', placeholder: 'Master password', id: 'unlock' });
   const err = h('p', { class: 'error', 'aria-live': 'polite' });
-  const btn = h('button', { class: `btn ${V.passkeySlots(file).length ? 'ghost' : 'primary'} block`, type: 'submit' }, 'Unlock with password');
+  const twoFactor = V.requiresTwoFactor(file);
+  const pwLabel = twoFactor ? 'Unlock (password + passkey)' : 'Unlock with password';
+  const btn = h('button', { class: `btn ${V.passkeySlots(file).length ? 'ghost' : 'primary'} block`, type: 'submit' }, pwLabel);
   const canPasskey = V.passkeySlots(file).length > 0 && P.passkeysAvailable();
 
   const onSubmit = async (e) => {
@@ -409,13 +411,23 @@ function lockScreen(file) {
     if (!pw.value) return;
     btn.disabled = true; btn.textContent = 'Unlocking…'; err.textContent = '';
     try {
-      const r = await V.unlockWithPassword(file, pw.value);
+      let r;
+      if (twoFactor) {
+        btn.textContent = 'Now confirm with your passkey…';
+        let pk;
+        try { pk = await P.evaluatePasskeys(V.twoFactorSlots(file)); } catch (e2) {
+          err.textContent = e2.name === 'NotAllowedError' ? 'Passkey cancelled. Two-factor unlock needs both your password and your passkey.' : 'The passkey step failed. Use a device with your passkey, or your recovery key.';
+          btn.disabled = false; btn.textContent = pwLabel;
+          return;
+        }
+        r = await V.unlockWithTwoFactor(file, pw.value, pk.credId, pk.prf);
+      } else r = await V.unlockWithPassword(file, pw.value);
       pw.value = '';
       onUnlocked(file, r);
     } catch {
       const t2 = recordFail();
-      err.textContent = t2.until > Date.now() ? `Wrong password. Locked for ${Math.ceil((t2.until - Date.now()) / 1000)}s.` : 'Wrong master password.';
-      btn.disabled = false; btn.textContent = 'Unlock with password';
+      err.textContent = t2.until > Date.now() ? `Wrong password. Locked for ${Math.ceil((t2.until - Date.now()) / 1000)}s.` : twoFactor ? 'Wrong master password or passkey.' : 'Wrong master password.';
+      btn.disabled = false; btn.textContent = pwLabel;
       pw.select();
     }
   };
@@ -451,9 +463,12 @@ function lockScreen(file) {
   };
 
   if (!canPasskey) setTimeout(() => pw.focus(), 0);
+  if (twoFactor) btn.classList.replace('ghost', 'primary');
   return h('main', { class: 'auth' }, brand(),
     canPasskey && h('button', { class: 'btn primary block big', type: 'button', onClick: passkeyUnlock }, icon('key'), ' Unlock with passkey'),
-    h('form', { class: 'card stack', onSubmit }, pw, err, btn),
+    h('form', { class: 'card stack', onSubmit },
+      twoFactor && h('p', { class: 'muted small' }, 'Two-factor unlock is on: enter your master password, then confirm with your passkey (Face ID or fingerprint).'),
+      pw, err, btn),
     h('div', { class: 'row center wrap' },
       h('button', { class: 'btn ghost', type: 'button', onClick: recover }, 'Use recovery key'),
       h('button', { class: 'btn ghost', type: 'button', onClick: restoreFromBackup }, 'Restore backup'),
@@ -521,7 +536,7 @@ function listView() {
   const listEl = h('div', { class: 'list' });
   const chipsEl = h('div', { class: 'chips' });
 
-  const filters = [['all', 'All'], ['fav', 'Favorites'], ['login', 'Logins'], ['note', 'Notes'], ...folders.map((f) => [`f:${f}`, f])];
+  const filters = [['all', 'All'], ['fav', 'Favorites'], ['login', 'Logins'], ['totp', '2FA codes'], ['note', 'Notes'], ...folders.map((f) => [`f:${f}`, f])];
   const drawChips = () => chipsEl.replaceChildren(...filters.map(([k, label]) =>
     h('button', { class: `chip ${S.filter === k ? 'on' : ''}`, type: 'button', onClick: () => { S.filter = k; drawChips(); drawList(); } }, label)));
 
@@ -531,6 +546,7 @@ function listView() {
       if (S.filter === 'fav' && !e.favorite) return false;
       if (S.filter === 'login' && e.type === 'note') return false;
       if (S.filter === 'note' && e.type !== 'note') return false;
+      if (S.filter === 'totp' && !e.totp) return false;
       if (S.filter.startsWith('f:') && e.folder !== S.filter.slice(2)) return false;
       if (!q) return true;
       return [e.name, e.username, e.url, e.folder, e.notes].some((v) => (v || '').toLowerCase().includes(q));
@@ -550,7 +566,7 @@ function listView() {
         avatar(e),
         h('div', { class: 'item-text' },
           h('strong', {}, e.name, e.favorite && h('span', { class: 'star', 'aria-label': 'favorite' }, ' ★')),
-          h('small', {}, e.type === 'note' ? 'Secure note' : e.username || hostOf(e.url) || ''))),
+          h('small', {}, e.totp && h('span', { class: 'tag' }, '2FA'), e.type === 'note' ? 'Secure note' : e.username || hostOf(e.url) || ''))),
       e.type !== 'note' && e.password && iconBtn('copy', `Copy password for ${e.name}`, () => copy(e.password, 'Password')))));
   };
 
@@ -721,7 +737,15 @@ function editView() {
       !isNote && h('div', {}, label('Password', pw, h('div', { class: 'row' },
         iconBtn('eye', 'Show or hide', () => { S.reveal = !S.reveal; pw.type = S.reveal ? 'text' : 'password'; }),
         iconBtn('dice', 'Generate new password', regen))), meterSlot),
-      !isNote && label('Authenticator key (optional)', input('totp', { placeholder: 'Base32 secret or otpauth:// link', class: 'input mono' })),
+      !isNote && label('2FA authenticator key (optional)', input('totp', { placeholder: 'Scan the QR code, or paste the key', class: 'input mono' }),
+        h('div', { class: 'row' }, h('button', { class: 'btn ghost', type: 'button', onClick: () => scanQr((text) => {
+          e.totp = text;
+          document.getElementById('f-totp').value = text;
+          const lab = otpLabel(text);
+          if (lab.issuer && !e.name) { e.name = lab.issuer; document.getElementById('f-name').value = lab.issuer; }
+          if (lab.account && !e.username) { e.username = lab.account; document.getElementById('f-username').value = lab.account; }
+          toast('2FA key added');
+        }) }, 'Scan QR'))),
       label('Folder', h('div', {}, input('folder', { list: 'folders', placeholder: 'e.g. Work' }), h('datalist', { id: 'folders' }, folders.map((f) => h('option', { value: f }))))),
       label(isNote ? 'Note' : 'Notes', input('notes', { multiline: true, rows: isNote ? 8 : 3 })),
       h('label', { class: 'check' }, fav, h('span', {}, 'Favorite')),
@@ -784,6 +808,95 @@ function healthView() {
       section('Not changed in a year', 'Consider rotating important ones (email, bank).', hc.old)));
 }
 
+// ---------- 2FA QR scanning (camera or screenshot) ----------
+let jsQRFn = null;
+async function loadQr() {
+  if (!jsQRFn) jsQRFn = (await import('./vendor/qr.js')).jsQR;
+  return jsQRFn;
+}
+function pickImage() {
+  return new Promise((resolve) => {
+    const inp = h('input', { type: 'file', accept: 'image/*', class: 'sr-only' });
+    inp.addEventListener('change', () => { const f = inp.files[0]; inp.remove(); resolve(f || null); });
+    document.body.append(inp); inp.click();
+  });
+}
+function otpLabel(uri) {
+  try {
+    const u = new URL(uri);
+    const label = decodeURIComponent(u.pathname.replace(/^\/+/, ''));
+    const [a, b] = label.includes(':') ? label.split(/:(.*)/) : ['', label];
+    return { issuer: (u.searchParams.get('issuer') || a || '').trim(), account: (b || '').trim() };
+  } catch { return {}; }
+}
+async function scanQr(onResult) {
+  const jsQR = await loadQr();
+  const video = h('video', { playsinline: true, muted: true, autoplay: true, class: 'qr-video' });
+  video.muted = true;
+  const status = h('p', { class: 'muted small' }, 'Point the camera at the QR code the website shows when you turn on 2FA.');
+  const canvas = document.createElement('canvas');
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  let stream = null, timer = null, done = false;
+  const close = () => { done = true; clearInterval(timer); stream?.getTracks().forEach((t) => t.stop()); back.remove(); };
+  const decode = (w, hh) => jsQR(ctx.getImageData(0, 0, w, hh).data, w, hh, { inversionAttempts: 'attemptBoth' })?.data;
+  const accept = (text) => {
+    if (!/^otpauth:\/\/totp\//i.test(text || '')) { status.textContent = 'That QR code is not a 2FA authenticator code.'; return; }
+    close(); onResult(text);
+  };
+  const fromImage = async () => {
+    const f = await pickImage();
+    if (!f) return;
+    try {
+      const bmp = await createImageBitmap(f);
+      const scale = Math.min(1, 1600 / Math.max(bmp.width, bmp.height));
+      canvas.width = Math.round(bmp.width * scale); canvas.height = Math.round(bmp.height * scale);
+      ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+      const text = decode(canvas.width, canvas.height);
+      if (text) accept(text); else status.textContent = 'No QR code found in that image. Crop closer to the code and try again.';
+    } catch { status.textContent = 'Could not read that image.'; }
+  };
+  const back = h('div', { class: 'modal-back', onClick: (ev) => { if (ev.target === back) close(); } },
+    h('div', { class: 'modal', role: 'dialog', 'aria-modal': 'true' },
+      h('h2', {}, 'Scan 2FA QR code'), video, status,
+      h('div', { class: 'row end wrap' },
+        h('button', { class: 'btn ghost', type: 'button', onClick: fromImage }, 'Choose screenshot'),
+        h('button', { class: 'btn ghost', type: 'button', onClick: close }, 'Cancel'))));
+  document.body.append(back);
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: 'environment' }, audio: false });
+    if (done) { stream.getTracks().forEach((t) => t.stop()); return; }
+    video.srcObject = stream;
+    await video.play();
+    timer = setInterval(() => {
+      if (!video.videoWidth) return;
+      const w = Math.min(720, video.videoWidth);
+      const hh = Math.round(video.videoHeight * (w / video.videoWidth));
+      canvas.width = w; canvas.height = hh;
+      ctx.drawImage(video, 0, 0, w, hh);
+      const text = decode(w, hh);
+      if (text) accept(text);
+    }, 250);
+  } catch {
+    video.remove();
+    status.textContent = 'Camera not available. Take a screenshot of the QR code and choose it instead.';
+  }
+}
+
+function passkeyError(e) {
+  if (e.name === 'NotAllowedError') return toast('Passkey step cancelled');
+  if (e.message === 'PRF_UNSUPPORTED') {
+    return modal({ title: 'Passkey unlock not supported here', text: 'This device or browser can\'t derive encryption keys from passkeys. It works on iPhone/iPad with iOS 18.4+, Mac with macOS 15.4+ (Safari or Chrome), Android with Google Password Manager, and Chrome on Windows with Google Password Manager. If a passkey was just created, you can delete it in your password app.', ok: 'OK', cancel: null });
+  }
+  return toast(`Passkey step failed: ${e.message || e.name}`, 'bad');
+}
+
+// Confirms it's really you before sensitive actions, in whichever unlock mode the vault is in.
+async function verifyIdentity(password) {
+  if (V.hasPasswordSlot(S.file)) { await V.unlockWithPassword(S.file, password); return; }
+  const pk = await P.evaluatePasskeys(V.twoFactorSlots(S.file));
+  await V.unlockWithTwoFactor(S.file, password, pk.credId, pk.prf);
+}
+
 function settingsView() {
   const st = S.data.settings;
   const persistSettings = async () => { await save(); toast('Settings saved'); };
@@ -797,7 +910,10 @@ function settingsView() {
 
   // --- passkeys ---
   const pks = V.passkeySlots(S.file);
+  const tfs = V.twoFactorSlots(S.file);
+  const tfOn = V.requiresTwoFactor(S.file);
   const addPasskey = async () => {
+    if (tfOn) return setupTwoFactor();
     if (!P.passkeysAvailable()) return toast('Passkeys are not available in this browser', 'bad');
     try {
       const label = P.defaultPasskeyLabel();
@@ -806,13 +922,67 @@ function settingsView() {
       await save();
       toast('Passkey added');
       render();
-    } catch (e) {
-      if (e.name === 'NotAllowedError') return toast('Passkey setup cancelled');
-      if (e.message === 'PRF_UNSUPPORTED') {
-        return modal({ title: 'Passkey unlock not supported here', text: 'This device or browser can\'t derive encryption keys from passkeys. It works on iPhone/iPad with iOS 18.4+, Mac with macOS 15.4+ (Safari or Chrome), Android with Google Password Manager, and Chrome on Windows with Google Password Manager. If a passkey was just created, you can delete it in your password app.', ok: 'OK', cancel: null });
-      }
-      toast(`Could not add passkey: ${e.message || e.name}`, 'bad');
-    }
+    } catch (e) { passkeyError(e); }
+  };
+
+  // --- two-factor unlock ---
+  const setupTwoFactor = async () => {
+    if (!P.passkeysAvailable()) return toast('Passkeys are not available in this browser', 'bad');
+    const needRepeat = !V.hasPasswordSlot(S.file);
+    const r = await modal({
+      title: 'Set up two-factor unlock on this device',
+      text: 'Enter your master password, then create a passkey with Face ID or your fingerprint. From then on this device can unlock only with both.',
+      fields: [{ name: 'pw', type: 'password', label: 'Master password' }, ...(needRepeat ? [{ name: 'pw2', type: 'password', label: 'Repeat master password' }] : [])],
+      ok: 'Continue',
+    });
+    if (!r) return;
+    if (needRepeat ? r.pw !== r.pw2 || r.pw.length < MIN_MASTER : false) return toast('Passwords do not match', 'bad');
+    if (!needRepeat) { try { await V.unlockWithPassword(S.file, r.pw); } catch { return toast('Wrong master password', 'bad'); } }
+    try {
+      const label = P.defaultPasskeyLabel().replace('Never Forget', 'Never Forget 2FA');
+      const reg = await P.registerPasskey(label);
+      S.file = V.upsertSlot(S.file, await V.makeTwoFactorSlot(S.vk, r.pw, { ...reg, label }));
+      await save();
+      toast('Two-factor unlock is ready on this device');
+      render();
+    } catch (e) { passkeyError(e); }
+  };
+  const turnOnTwoFactor = async () => {
+    const ok = await modal({
+      title: 'Turn on two-factor unlock?',
+      text: `Unlocking will need your master password AND one of these passkeys:\n${tfs.map((t) => `• ${t.params.label}`).join('\n')}\n\nPassword-only and passkey-only unlock are removed on all your devices after the next sync. If you also use devices from the other ecosystem (Apple vs Google), set up 2FA on one of them first. Your recovery key keeps working as the emergency way in.`,
+      ok: 'Turn on', danger: true,
+    });
+    if (!ok) return;
+    S.file = V.removeSlot(S.file, 'password');
+    for (const pk of V.passkeySlots(S.file)) S.file = V.removeSlot(S.file, pk.id);
+    await save();
+    toast('Two-factor unlock is on');
+    render();
+  };
+  const turnOffTwoFactor = async () => {
+    const r = await modal({
+      title: 'Turn off two-factor unlock',
+      text: 'Choose the master password to use on its own from now on (it can be your current one).',
+      fields: [{ name: 'n1', type: 'password', label: 'Master password' }, { name: 'n2', type: 'password', label: 'Repeat master password' }],
+      ok: 'Turn off',
+    });
+    if (!r) return;
+    if (r.n1.length < MIN_MASTER || C.strength(r.n1).score < 2) return toast('Password is too short or weak', 'bad');
+    if (r.n1 !== r.n2) return toast('Passwords do not match', 'bad');
+    S.file = V.upsertSlot(S.file, await V.makePasswordSlot(S.vk, r.n1));
+    for (const t of V.twoFactorSlots(S.file)) S.file = V.removeSlot(S.file, t.id);
+    await save();
+    toast('Two-factor unlock is off. Add a passkey again for Face ID unlock.');
+    render();
+  };
+  const removeTwoFactor = async (t) => {
+    if (tfOn && tfs.length === 1) return toast('This is your only 2FA passkey. Turn off two-factor unlock instead.', 'bad');
+    const ok = await modal({ title: 'Remove this 2FA passkey?', text: `"${t.params.label}" will no longer unlock the vault.`, ok: 'Remove', danger: true });
+    if (!ok) return;
+    S.file = V.removeSlot(S.file, t.id);
+    await save();
+    render();
   };
   const removePasskey = async (s) => {
     const ok = await modal({ title: 'Remove this passkey?', text: `"${s.params.label}" will no longer unlock the vault. You can also delete it from your password app afterwards.`, ok: 'Remove', danger: true });
@@ -832,6 +1002,7 @@ function settingsView() {
     go('recovery', { recoveryCode: code });
   };
   const changeMaster = async () => {
+    if (tfOn) return toast('Turn off two-factor unlock first, then change your master password.', 'bad');
     const r = await modal({
       title: 'Change master password',
       fields: [
@@ -916,7 +1087,7 @@ function settingsView() {
       fields: [{ name: 'pw', type: 'password', placeholder: 'Master password' }], ok: 'Export', danger: true,
     });
     if (!r) return;
-    try { await V.unlockWithPassword(S.file, r.pw); } catch { return toast('Wrong master password', 'bad'); }
+    try { await verifyIdentity(r.pw); } catch { return toast('Wrong master password or passkey', 'bad'); }
     download(`never-forget-export-${today()}.csv`, C.entriesToCsv(live()), 'text/csv');
   };
   const eraseAll = async () => {
@@ -928,7 +1099,7 @@ function settingsView() {
   };
 
   const n = live().length;
-  const pw = S.file.slots.find((s) => s.id === 'password' && !s.removed);
+  const pw = S.file.slots.find((s) => (s.type === 'password' || s.type === 'twofactor') && !s.removed);
   return h('div', { class: 'screen' },
     topbar('Settings', { backTo: 'list' }),
     h('div', { class: 'content stack' },
@@ -938,7 +1109,19 @@ function settingsView() {
           h('div', { class: 'item-main static' }, h('div', { class: 'avatar key' }, icon('key')),
             h('div', { class: 'item-text' }, h('strong', {}, s.params.label), h('small', {}, `Added ${fmtDate(s.params.created)}`))),
           h('button', { class: 'btn ghost danger-text', type: 'button', onClick: () => removePasskey(s) }, 'Remove')))) : h('p', { class: 'small' }, 'No passkeys yet.'),
-        h('button', { class: 'btn primary block', type: 'button', onClick: addPasskey }, 'Add a passkey on this device')),
+        !tfOn && h('button', { class: 'btn primary block', type: 'button', onClick: addPasskey }, 'Add a passkey on this device'),
+        tfOn && h('p', { class: 'small' }, 'Two-factor unlock is on, so passkeys are used together with your password (below).')),
+      h('div', { class: 'card stack' }, h('h2', {}, 'Two-factor unlock (2FA)'),
+        h('p', { class: 'muted small' }, tfOn
+          ? 'On. Unlocking needs your master password and one of these passkeys. Someone who learns your password still can\'t open the vault without your device.'
+          : 'Optional extra protection: require your master password AND a passkey to unlock. Set it up on an Apple device and on your Pixel or PC, then turn it on.'),
+        tfs.length > 0 && h('div', { class: 'list' }, tfs.map((t) => h('div', { class: 'item' },
+          h('div', { class: 'item-main static' }, h('div', { class: 'avatar key' }, icon('shield')),
+            h('div', { class: 'item-text' }, h('strong', {}, t.params.label), h('small', {}, `Added ${fmtDate(t.params.created)}`))),
+          h('button', { class: 'btn ghost danger-text', type: 'button', onClick: () => removeTwoFactor(t) }, 'Remove')))),
+        h('button', { class: 'btn ghost block', type: 'button', onClick: setupTwoFactor }, tfs.length ? 'Set up 2FA on this device too' : 'Set up 2FA on this device'),
+        !tfOn && tfs.length > 0 && h('button', { class: 'btn primary block', type: 'button', onClick: turnOnTwoFactor }, 'Turn on two-factor unlock'),
+        tfOn && h('button', { class: 'btn ghost block', type: 'button', onClick: turnOffTwoFactor }, 'Turn off two-factor unlock')),
       h('div', { class: 'card stack' }, h('h2', {}, 'Sync across devices'),
         !Sync.configured() ? h('p', { class: 'muted small' }, 'Sync is not set up yet: add your Google Client ID to config.js (see SETUP.md).')
           : syncOn() ? [
@@ -969,7 +1152,7 @@ function settingsView() {
         h('button', { class: 'btn ghost block', type: 'button', onClick: importCsv }, 'Import CSV (LastPass, Bitwarden, Chrome, Firefox)'),
         h('button', { class: 'btn ghost block danger-text', type: 'button', onClick: exportCsv }, 'Export unencrypted CSV')),
       h('div', { class: 'card stack' }, h('h2', {}, 'About'),
-        h('p', { class: 'muted small' }, `${n} items · AES-256-GCM inside XChaCha20-Poly1305 · Argon2id (${Math.round((pw?.params.m || 0) / 1024)} MiB) · ${pks.length} passkey${pks.length === 1 ? '' : 's'}`),
+        h('p', { class: 'muted small' }, `${n} items · AES-256-GCM inside XChaCha20-Poly1305 · Argon2id (${Math.round((pw?.params.m || 0) / 1024)} MiB) · ${tfOn ? 'two-factor unlock on' : `${pks.length} passkey${pks.length === 1 ? '' : 's'}`}`),
         h('button', { class: 'btn ghost block danger-text', type: 'button', onClick: eraseAll }, 'Erase vault from this device'))));
 }
 

@@ -126,6 +126,17 @@ export async function makePasskeySlot(vk, { credId, prfSalt, label, prf }) {
   return wrapInto(slot, await hkdf(prf, 'nf-passkey-kek'), vk);
 }
 
+// Two-factor slot: needs BOTH the master password and a specific passkey.
+// KEK = HKDF(Argon2id(password) || PRF(passkey)); neither factor alone can unwrap the vault key.
+export async function makeTwoFactorSlot(vk, password, { credId, prfSalt, label, prf }, argon = ARGON) {
+  const params = { kdf: 'argon2id', ...argon, salt: b64.to(rnd(16)), credId, prfSalt, label, created: Date.now() };
+  const slot = { id: `tf-${credId.slice(0, 22)}`, type: 'twofactor', params };
+  const pk = await passwordKek(password, params);
+  const kek = await hkdf(concat(pk, prf), 'nf-2fa-kek');
+  pk.fill(0);
+  return wrapInto(slot, kek, vk);
+}
+
 // ---------- vault file ----------
 
 export async function createVault(password, data) {
@@ -142,6 +153,10 @@ export function isVaultFile(f) {
 
 const activeSlots = (file, type) => file.slots.filter((s) => !s.removed && (!type || s.type === type));
 export const passkeySlots = (file) => activeSlots(file, 'passkey');
+export const twoFactorSlots = (file) => activeSlots(file, 'twofactor');
+export const hasPasswordSlot = (file) => activeSlots(file, 'password').length > 0;
+// Two-factor mode: no single-factor (password-only or passkey-only) way in, apart from the offline recovery key.
+export const requiresTwoFactor = (file) => !hasPasswordSlot(file) && !passkeySlots(file).length && twoFactorSlots(file).length > 0;
 
 async function finish(file, vk) {
   const data = await open(vk, file.payload);
@@ -164,6 +179,15 @@ export async function unlockWithPasskey(file, credId, prf) {
   const slot = passkeySlots(file).find((s) => s.params.credId === credId);
   if (!slot) throw new Error('UNKNOWN_PASSKEY');
   return finish(file, await unwrapFrom(slot, await hkdf(prf, 'nf-passkey-kek')));
+}
+
+export async function unlockWithTwoFactor(file, password, credId, prf) {
+  const slot = twoFactorSlots(file).find((s) => s.params.credId === credId);
+  if (!slot) throw new Error('UNKNOWN_PASSKEY');
+  const pk = await passwordKek(password, slot.params);
+  const kek = await hkdf(concat(pk, prf), 'nf-2fa-kek');
+  pk.fill(0);
+  return finish(file, await unwrapFrom(slot, kek));
 }
 
 export function upsertSlot(file, slot) {
