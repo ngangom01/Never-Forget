@@ -119,11 +119,14 @@ try:
 
         # delete on A propagates to B
         A.click('text=GitHub'); A.click('button:text-is("Delete")'); A.click('.modal button[type=submit]')
-        A.wait_for_selector('.toast:text-is("Deleted")'); time.sleep(3)
+        A.wait_for_selector('.toast:has-text("Deleted")'); time.sleep(3)
         B.click('[aria-label="Lock now"]'); unlock_pw(B); B.wait_for_selector('text=Netflix')
         B.wait_for_timeout(2500)
         assert B.locator('.item:has-text("GitHub")').count() == 0
+        # the deleted item synced into B's Recently deleted and can be restored there
+        B.click('text=Recently deleted (1)'); B.wait_for_selector('text=GitHub')
 
+        B.click('[aria-label="Back"]')
         # change master password on B, A sees new password after sync
         B.click('[aria-label="Settings"]'); B.click('text=Change master password')
         ins = B.locator('.modal input'); NEW = 'Quiet-Harbor-Lantern-2027!'

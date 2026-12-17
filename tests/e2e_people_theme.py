@@ -47,9 +47,23 @@ try:
         pg.click('.group-head:has(.group-name:text-is("Car"))'); assert '9 selected' in pg.inner_text('.sel-bar'), pg.inner_text('.sel-bar')
         pg.screenshot(path=f'{shots}/v4-select.png')
         pg.click('.sel-bar button:text-is("Delete")'); pg.wait_for_selector('text=Delete 9 items?'); pg.click('.modal button[type=submit]')
-        pg.wait_for_selector('.toast:text-is("Deleted 9 items")')
+        pg.wait_for_selector('.toast:has-text("Deleted 9 items")')
         assert 'Search 307 items' == pg.get_attribute('input[type=search]', 'placeholder')
-        assert pg.locator('.sel-bar:not([hidden])').count() == 0 and pg.locator('.group-name:text-is("Car")').count() == 0
+        # Undo brings them back
+        pg.click('.toast-action'); pg.wait_for_selector('.toast:text-is("Restored")')
+        assert 'Search 316 items' == pg.get_attribute('input[type=search]', 'placeholder')
+        # delete again, then use Recently deleted
+        pg.click('text=Select'); pg.click('.group-head:has(.group-name:text-is("Car"))'); pg.locator('.group:has(.group-name:text-is("Crypto")) .item-main').nth(0).click(); pg.locator('.group:has(.group-name:text-is("Crypto")) .item-main').nth(1).click()
+        pg.click('.sel-bar button:text-is("Delete")'); pg.click('.modal button[type=submit]'); pg.wait_for_selector('.toast:has-text("Deleted 9 items")')
+        pg.click('text=Recently deleted (9)'); pg.wait_for_selector('text=30 days left')
+        pg.screenshot(path=f'{shots}/v5-trash.png')
+        pg.locator('.item button:text-is("Restore")').nth(0).click(); pg.wait_for_selector('.toast:has-text("Restored")')
+        assert pg.locator('.item').count() == 8
+        pg.click('button:text-is("Empty")'); pg.click('.modal button[type=submit]'); pg.wait_for_selector('text=Nothing here.')
+        pg.click('[aria-label="Back"]')
+        assert 'Search 308 items' == pg.get_attribute('input[type=search]', 'placeholder')
+        assert pg.locator('text=Recently deleted (').count() == 0
+        assert pg.locator('.sel-bar:not([hidden])').count() == 0
         # cancel keeps everything
         pg.click('text=Select'); pg.wait_for_selector('.sel-bar:not([hidden])'); pg.click('.sel-bar button:text-is("Cancel")')
         assert pg.locator('.sel-bar:not([hidden])').count() == 0

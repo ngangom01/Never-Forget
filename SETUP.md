@@ -56,7 +56,7 @@ The 6-digit code then appears on the item, and the **2FA codes** filter lists th
 2. Install **Never Forget Backup** (first build takes a few minutes on the Pi).
 3. **Configuration** tab: paste `client_id` and `client_secret` from step 2.
 4. In the app: Settings → **Get a connection code for the Pi** → sign in → copy the code.
-5. Paste it into `auth_code` in the add-on configuration within 10 minutes, **Save**, then **Start**.
+5. Paste it into `auth_code` in the add-on configuration within 10 minutes. Choose **backup_every** (6 hours by default, or 24 hours), **Save**, then **Start**.
 6. The **Log** tab should show *Connected to Google Drive* and *Saved new backup*.
 
 Backups land in `/share/never-forget/` (reachable via the Samba share add-on): `latest.json` plus timestamped versions, 30 days kept.

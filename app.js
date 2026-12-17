@@ -112,6 +112,7 @@ function normalizeData(d) {
 }
 function onUnlocked(file, r) {
   Object.assign(S, { vk: r.vk, file, data: normalizeData(r.data), lastActivity: Date.now() });
+  purgeExpired();
   resetFails();
   go('list');
   syncNow();
@@ -183,6 +184,41 @@ async function refreshBeforeUnlock() {
 }
 
 const live = () => S.data.entries.filter((e) => !e.deleted);
+
+// ---------- recently deleted (bin) ----------
+// Deleting keeps the item, encrypted, for 30 days so it can be restored on any device; after that only a
+// small marker remains so the deletion still syncs.
+const TRASH_DAYS = 30;
+const trashed = () => S.data.entries.filter((e) => e.deleted && e.deletedAt && e.name !== undefined);
+function moveToTrash(ids) {
+  const now = Date.now();
+  const set = new Set(ids);
+  S.data.entries = S.data.entries.map((e) => (set.has(e.id) && !e.deleted ? { ...e, deleted: true, deletedAt: now, updatedAt: now } : e));
+}
+function restoreFromTrash(ids) {
+  const now = Date.now();
+  const set = new Set(ids);
+  S.data.entries = S.data.entries.map((e) => {
+    if (!set.has(e.id) || !e.deleted) return e;
+    const { deleted, deletedAt, ...rest } = e;
+    return { ...rest, updatedAt: now };
+  });
+}
+function purgeFromTrash(ids) {
+  const now = Date.now();
+  const set = ids ? new Set(ids) : null;
+  S.data.entries = S.data.entries.map((e) => (e.deleted && (!set || set.has(e.id)) ? { id: e.id, deleted: true, updatedAt: set ? now : e.updatedAt } : e));
+}
+function purgeExpired() {
+  const cutoff = Date.now() - TRASH_DAYS * 86400000;
+  S.data.entries = S.data.entries.map((e) => (e.deleted && e.deletedAt && e.deletedAt < cutoff ? { id: e.id, deleted: true, updatedAt: e.updatedAt } : e));
+}
+async function deleteWithUndo(ids, label) {
+  moveToTrash(ids);
+  await save();
+  render();
+  toastAction(label, 'Undo', async () => { restoreFromTrash(ids); await save(); render(); toast('Restored'); });
+}
 const byId = (id) => S.data.entries.find((e) => e.id === id && !e.deleted);
 
 // ---------- throttle failed unlocks ----------
@@ -205,6 +241,16 @@ function toast(msg, kind = '') {
   document.body.append(t);
   clearTimeout(S.timers.toast);
   S.timers.toast = setTimeout(() => t.remove(), 2800);
+}
+
+function toastAction(msg, actionLabel, onAction) {
+  document.querySelector('.toast')?.remove();
+  const btn = h('button', { class: 'toast-action', type: 'button' }, actionLabel);
+  const t = h('div', { class: 'toast with-action', role: 'status' }, h('span', {}, msg), btn);
+  btn.addEventListener('click', () => { clearTimeout(S.timers.toast); t.remove(); onAction(); });
+  document.body.append(t);
+  clearTimeout(S.timers.toast);
+  S.timers.toast = setTimeout(() => t.remove(), 8000);
 }
 
 async function copy(text, label) {
@@ -382,7 +428,7 @@ function render() {
   if (!S.vk) { app.append(file ? lockScreen(file) : setupScreen()); return; }
   const views = {
     list: listView, detail: detailView, edit: editView, generator: generatorView, health: healthView,
-    settings: settingsView, recovery: recoveryView,
+    settings: settingsView, recovery: recoveryView, trash: trashView,
   };
   app.append((views[S.view] || listView)());
 }
@@ -643,14 +689,12 @@ function listView() {
     const n = S.sel.size;
     if (!n) return;
     const names = entries.filter((e) => S.sel.has(e.id)).slice(0, 5).map((e) => `• ${e.name}`).join('\n');
-    const ok = await modal({ title: `Delete ${n} item${n === 1 ? '' : 's'}?`, text: `${names}${n > 5 ? `\n…and ${n - 5} more` : ''}\n\nThey are removed from the vault on all your devices.`, ok: 'Delete', danger: true });
+    const ok = await modal({ title: `Delete ${n} item${n === 1 ? '' : 's'}?`, text: `${names}${n > 5 ? `\n…and ${n - 5} more` : ''}\n\nThey move to Recently deleted for ${TRASH_DAYS} days, so you can still restore them.`, ok: 'Delete', danger: true });
     if (!ok) return;
-    const now = Date.now();
-    S.data.entries = S.data.entries.map((e) => (S.sel.has(e.id) ? { id: e.id, deleted: true, updatedAt: now } : e));
+    const ids = [...S.sel];
     S.sel = null;
-    await save();
-    toast(`Deleted ${n} item${n === 1 ? '' : 's'}`);
-    render();
+    document.body.classList.remove('selecting');
+    await deleteWithUndo(ids, `Deleted ${n} item${n === 1 ? '' : 's'}`);
   };
   const drawSel = () => {
     document.body.classList.toggle('selecting', !!S.sel);
@@ -778,7 +822,8 @@ function listView() {
       !Sync.configured() && entries.length > 0 && Date.now() - (st.lastBackupAt || 0) > 30 * 86400000 && h('button', { class: 'banner warn', type: 'button', onClick: () => go('settings') }, 'Download an encrypted backup of your vault.'),
       (hc.weak.length || hc.reused.length) ? h('button', { class: 'banner', type: 'button', onClick: () => go('health') },
         `Security check: ${hc.weak.length} weak, ${hc.reused.length} reused passwords`) : null,
-      listEl),
+      listEl,
+      trashed().length > 0 && h('button', { class: 'link-btn trash-link', type: 'button', onClick: () => go('trash') }, `Recently deleted (${trashed().length})`)),
     fab, selBar);
 }
 
@@ -834,14 +879,10 @@ function detailView() {
   }
 
   const del = async () => {
-    const ok = await modal({ title: `Delete "${e.name}"?`, text: 'This removes it from your vault.', ok: 'Delete', danger: true });
+    const ok = await modal({ title: `Delete "${e.name}"?`, text: `It moves to Recently deleted for ${TRASH_DAYS} days, so you can still restore it.`, ok: 'Delete', danger: true });
     if (!ok) return;
-    const now = Date.now();
-    const idx = S.data.entries.findIndex((x) => x.id === e.id);
-    S.data.entries[idx] = { id: e.id, deleted: true, updatedAt: now }; // tombstone so deletion syncs via backups
-    await save();
-    go('list');
-    toast('Deleted');
+    S.view = 'list';
+    await deleteWithUndo([e.id], `Deleted "${e.name}"`);
   };
   const toggleFav = async () => { e.favorite = !e.favorite; e.updatedAt = Date.now(); await save(); render(); };
 
@@ -1083,6 +1124,36 @@ async function verifyIdentity(password) {
   if (V.hasPasswordSlot(S.file)) { await V.unlockWithPassword(S.file, password); return; }
   const pk = await P.evaluatePasskeys(V.twoFactorSlots(S.file));
   await V.unlockWithTwoFactor(S.file, password, pk.credId, pk.prf);
+}
+
+function trashView() {
+  const items = trashed().sort((a, b) => b.deletedAt - a.deletedAt);
+  const daysLeft = (e) => Math.max(0, Math.ceil((e.deletedAt + TRASH_DAYS * 86400000 - Date.now()) / 86400000));
+  const restore = async (ids, msg) => { restoreFromTrash(ids); await save(); toast(msg); render(); };
+  const purge = async (ids) => {
+    const n = ids ? ids.length : items.length;
+    const ok = await modal({ title: ids ? 'Delete permanently?' : `Empty Recently deleted (${n})?`, text: 'This cannot be undone on any device. Only an older backup file or a Raspberry Pi version would still contain it.', ok: 'Delete permanently', danger: true });
+    if (!ok) return;
+    purgeFromTrash(ids || items.map((e) => e.id));
+    await save();
+    toast('Deleted permanently');
+    render();
+  };
+  return h('div', { class: 'screen' },
+    topbar('Recently deleted', { backTo: 'list' }),
+    h('div', { class: 'content stack' },
+      h('p', { class: 'muted small' }, `Deleted items stay here for ${TRASH_DAYS} days on all your devices, then they are removed for good.`),
+      items.length ? [
+        h('div', { class: 'row' },
+          h('button', { class: 'btn primary grow', type: 'button', onClick: () => restore(items.map((e) => e.id), `Restored ${items.length} items`) }, 'Restore all'),
+          h('button', { class: 'btn ghost danger-text', type: 'button', onClick: () => purge(null) }, 'Empty')),
+        h('div', { class: 'list' }, items.map((e) => h('div', { class: 'item' },
+          h('div', { class: 'item-main static' }, avatar(e),
+            h('div', { class: 'item-text' }, h('strong', {}, e.name || 'Untitled'),
+              h('small', {}, `${personName(e.owner)} · ${e.folder || 'No group'} · ${daysLeft(e)} days left`))),
+          h('button', { class: 'btn ghost', type: 'button', onClick: () => restore([e.id], `Restored "${e.name}"`) }, 'Restore'),
+          iconBtn('plus', 'Delete permanently', () => purge([e.id]), 'rot45')))),
+      ] : h('p', { class: 'muted center pad' }, 'Nothing here.')));
 }
 
 function settingsView() {
@@ -1364,6 +1435,7 @@ function settingsView() {
         h('button', { class: 'btn ghost block', type: 'button', onClick: () => go('health') }, 'Run security check')),
       h('div', { class: 'card stack' }, h('h2', {}, 'Backups, import & export'),
         h('p', { class: 'muted small' }, `Last manual backup: ${fmtDate(st.lastBackupAt)}. Backup files stay double-encrypted.`),
+        h('button', { class: 'btn ghost block', type: 'button', onClick: () => go('trash') }, `Recently deleted (${trashed().length})`),
         h('button', { class: 'btn ghost block', type: 'button', onClick: exportBackup }, 'Download encrypted backup'),
         h('button', { class: 'btn ghost block', type: 'button', onClick: mergeBackup }, 'Merge from a backup file'),
         h('button', { class: 'btn ghost block', type: 'button', onClick: importCsv }, 'Import CSV (LastPass, Bitwarden, Chrome, Firefox)'),

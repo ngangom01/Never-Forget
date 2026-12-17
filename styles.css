@@ -194,3 +194,9 @@ textarea.input { resize: vertical; }
 .sel-bar .sel-count { flex: 1; text-align: center; font-weight: 700; }
 .sel-bar .btn { min-height: 42px; padding: .5rem .8rem; }
 .fab[hidden] { display: none; }
+
+.toast.with-action { display: flex; align-items: center; gap: 1rem; padding-right: .5rem; }
+.toast-action { background: none; border: 0; color: var(--accent-2); font-weight: 800; cursor: pointer; padding: .3rem .5rem; text-transform: uppercase; letter-spacing: .03em; }
+:root[data-theme="light"] .toast-action { color: #ff8a8d; }
+.trash-link { display: block; margin: 1.2rem auto 0; color: var(--muted); }
+.rot45 .ico { transform: rotate(45deg); }

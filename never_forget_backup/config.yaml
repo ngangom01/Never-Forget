@@ -1,12 +1,12 @@
 name: Never Forget Backup
-version: "1.0.0"
+version: "1.1.0"
 slug: never_forget_backup
 description: Copies your encrypted Never Forget vault from Google Drive and keeps versioned backups on this device.
 url: https://github.com/ngangom01/Never-Forget
 arch:
   - aarch64
   - amd64
-  - armv7
+homeassistant_api: true
 init: false
 startup: application
 boot: auto
@@ -18,12 +18,14 @@ options:
   client_secret: ""
   auth_code: ""
   app_url: "https://ngangom01.github.io/Never-Forget/"
-  interval_minutes: 60
+  backup_every: "6 hours"
   keep_days: 30
+  notify_on_failure: true
 schema:
   client_id: str
   client_secret: password
   auth_code: "str?"
   app_url: url
-  interval_minutes: "int(15,1440)"
+  backup_every: "list(1 hour|6 hours|12 hours|24 hours)"
   keep_days: "int(1,365)"
+  notify_on_failure: bool

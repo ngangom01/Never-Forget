@@ -14,6 +14,23 @@ FILE_NAME = 'never-forget-vault.json'
 KEEP_MIN = 10
 
 
+EVERY = {'1 hour': 3600, '6 hours': 6 * 3600, '12 hours': 12 * 3600, '24 hours': 24 * 3600}
+FAILS_BEFORE_NOTIFY = 3
+
+
+def notify(opts, title, message):
+    """Shows a notification in Home Assistant (bell icon) via the Supervisor proxy."""
+    token = os.environ.get('SUPERVISOR_TOKEN')
+    if not token or not opts.get('notify_on_failure', True):
+        return
+    try:
+        body = json.dumps({'title': title, 'message': message, 'notification_id': 'never_forget_backup'}).encode()
+        http('http://supervisor/core/api/services/persistent_notification/create', body,
+             {'Authorization': f'Bearer {token}', 'Content-Type': 'application/json'}, 'POST')
+    except Exception as e:  # never let notifications break backups
+        log(f'Could not send Home Assistant notification ({e})')
+
+
 def log(msg):
     print(f'[{datetime.now():%Y-%m-%d %H:%M:%S}] {msg}', flush=True)
 
@@ -102,7 +119,9 @@ def main():
     if not opts.get('client_id') or not opts.get('client_secret'):
         log('Set client_id and client_secret in the add-on Configuration tab, then restart.')
         sys.exit(1)
-    log(f"Never Forget Backup started: every {opts['interval_minutes']} min, keeping {opts['keep_days']} days in {OUT}")
+    every = EVERY.get(opts.get('backup_every') or '6 hours', 6 * 3600)
+    log(f"Never Forget Backup started: every {opts.get('backup_every', '6 hours')}, keeping {opts['keep_days']} days in {OUT}")
+    fails = 0
     while True:
         refresh = refresh_token(opts)
         if not refresh:
@@ -111,16 +130,24 @@ def main():
             continue
         try:
             backup_once(opts, refresh)
+            fails = 0
         except urllib.error.HTTPError as e:
+            fails += 1
             if e.code in (400, 401):
                 log('Google access was revoked or expired. Get a new connection code from the app.')
                 if os.path.exists(TOKEN):
                     os.remove(TOKEN)
+                notify(opts, 'Never Forget backup stopped', 'Google access expired. In the app: Settings > Raspberry Pi backup > Get a connection code, then paste it into the add-on configuration.')
+                fails = 0
             else:
                 log(f'Google Drive error {e.code}; will retry.')
         except Exception as e:  # network down etc.
+            fails += 1
             log(f'Backup failed ({e}); will retry.')
-        time.sleep(opts['interval_minutes'] * 60)
+        if fails == FAILS_BEFORE_NOTIFY:
+            notify(opts, 'Never Forget backup failing', f'The last {fails} backup attempts failed. Check the add-on log.')
+        # after a failure, retry sooner (in 15 minutes) instead of waiting a full interval
+        time.sleep(every if fails == 0 else min(every, 900))
 
 
 if __name__ == '__main__':
