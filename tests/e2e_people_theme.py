@@ -6,6 +6,13 @@ Usage: python tests/e2e_people_theme.py <app folder> <output folder for screensh
 import sys, os, subprocess, time, re
 from playwright.sync_api import sync_playwright
 
+def open_settings(page):
+    """Opens Settings with every section expanded (sections are collapsible)."""
+    page.click('[aria-label="Settings"]')
+    btn = page.locator('.settings-tools button:text-is("Expand all")')
+    if btn.count():
+        btn.click()
+
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import fixture  # noqa: E402
 
@@ -37,7 +44,7 @@ try:
         pg.check('.check input'); pg.click('button:text-is("Continue")')
 
         # import: owner names fill the two people slots
-        pg.click('[aria-label="Settings"]')
+        open_settings(pg)
         with pg.expect_file_chooser() as fc:
             pg.click('text=Import CSV')
         fc.value.set_files(csv_path)

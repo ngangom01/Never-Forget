@@ -467,6 +467,7 @@ function render() {
   };
   app.append((views[S.view] || listView)());
   // sticky group headers sit just below the top bar, whose height depends on the device's safe area
+  updatePanelsBtn();
   const bar = app.querySelector('.topbar');
   if (bar) document.documentElement.style.setProperty('--topbar-h', `${bar.offsetHeight}px`);
 }
@@ -1278,6 +1279,26 @@ function trashView() {
       ] : h('p', { class: 'muted center pad' }, 'Nothing here.')));
 }
 
+// Collapsible settings section. Which sections are open is remembered on this device (titles only).
+const PANELS_KEY = 'nf.settingsOpen';
+function panelState() { try { return new Set(JSON.parse(localStorage.getItem(PANELS_KEY)) || []); } catch { return new Set(); } }
+function panel(title, ...kids) {
+  const d = h('details', { class: 'card panel', open: panelState().has(title) },
+    h('summary', {}, h('h2', {}, title), h('span', { class: 'chev', 'aria-hidden': 'true' })),
+    h('div', { class: 'stack panel-body' }, ...kids));
+  d.addEventListener('toggle', () => {
+    const st = panelState();
+    if (d.open) st.add(title); else st.delete(title);
+    localStorage.setItem(PANELS_KEY, JSON.stringify([...st]));
+    updatePanelsBtn();
+  });
+  return d;
+}
+function updatePanelsBtn() {
+  const btn = document.querySelector('.settings-tools .link-btn');
+  if (btn) btn.textContent = [...document.querySelectorAll('details.panel')].every((x) => x.open) ? 'Collapse all' : 'Expand all';
+}
+
 function settingsView() {
   const st = S.data.settings;
   const persistSettings = async () => { await save(); toast('Settings saved'); };
@@ -1507,13 +1528,18 @@ function settingsView() {
   return h('div', { class: 'screen' },
     topbar('Settings', { backTo: 'list' }),
     h('div', { class: 'content stack' },
-      h('div', { class: 'card stack' }, h('h2', {}, 'People'),
+      h('div', { class: 'settings-tools' }, h('button', { class: 'link-btn', type: 'button', onClick: () => {
+        const all = [...document.querySelectorAll('details.panel')];
+        const open = !all.every((d) => d.open);
+        all.forEach((d) => { d.open = open; });
+      } }, 'Expand all')),
+      panel('People',
         h('p', { class: 'muted small' }, 'Each item can belong to one of you or be shared. Use the switch at the top of the list to see only one person\'s items.'),
         people().map((p, i) => h('label', { class: 'field' }, h('span', {}, `Person ${i + 1}`), nameInput(p)))),
-      h('div', { class: 'card stack' }, h('h2', {}, 'Appearance'),
+      panel('Appearance',
         h('label', { class: 'field' }, h('span', {}, 'Theme'), themeSel),
         h('label', { class: 'check' }, iconsCb, h('span', {}, 'Show website icons. Icons load directly from each website, so those sites can see that this device opened the app. Items without an icon show a key.'))),
-      h('div', { class: 'card stack' }, h('h2', {}, 'Passkeys'),
+      panel('Passkeys',
         h('p', { class: 'muted small' }, 'Unlock with Face ID, Touch ID or your fingerprint. Add one passkey from an Apple device (syncs to your iPhone, iPad and Mac) and one from Chrome or your Pixel (syncs through Google to your Pixel and PC).'),
         pks.length ? h('div', { class: 'list' }, pks.map((s) => h('div', { class: 'item' },
           h('div', { class: 'item-main static' }, h('div', { class: 'avatar key' }, icon('key')),
@@ -1521,7 +1547,7 @@ function settingsView() {
           h('button', { class: 'btn ghost danger-text', type: 'button', onClick: () => removePasskey(s) }, 'Remove')))) : h('p', { class: 'small' }, 'No passkeys yet.'),
         !tfOn && h('button', { class: 'btn primary block', type: 'button', onClick: addPasskey }, 'Add a passkey on this device'),
         tfOn && h('p', { class: 'small' }, 'Two-factor unlock is on, so passkeys are used together with your password (below).')),
-      h('div', { class: 'card stack' }, h('h2', {}, 'Two-factor unlock (2FA)'),
+      panel('Two-factor unlock (2FA)',
         h('p', { class: 'muted small' }, tfOn
           ? 'On. Unlocking needs your master password and one of these passkeys. Someone who learns your password still can\'t open the vault without your device.'
           : 'Optional extra protection: require your master password AND a passkey to unlock. Set it up on an Apple device and on your Pixel or PC, then turn it on.'),
@@ -1532,7 +1558,7 @@ function settingsView() {
         h('button', { class: 'btn ghost block', type: 'button', onClick: setupTwoFactor }, tfs.length ? 'Set up 2FA on this device too' : 'Set up 2FA on this device'),
         !tfOn && tfs.length > 0 && h('button', { class: 'btn primary block', type: 'button', onClick: turnOnTwoFactor }, 'Turn on two-factor unlock'),
         tfOn && h('button', { class: 'btn ghost block', type: 'button', onClick: turnOffTwoFactor }, 'Turn off two-factor unlock')),
-      h('div', { class: 'card stack' }, h('h2', {}, 'Sync across devices'),
+      panel('Sync across devices',
         !Sync.configured() ? h('p', { class: 'muted small' }, 'Sync is not set up yet: add your Google Client ID to config.js (see SETUP.md).')
           : syncOn() ? [
             h('p', { class: 'small', 'data-sync-status': '' }, syncStatusText() || 'On'),
@@ -1545,24 +1571,24 @@ function settingsView() {
             h('p', { class: 'muted small' }, 'Keep this vault up to date on your iPhone, iPad, Pixel, Mac and PC automatically. It is double-encrypted before upload.'),
             h('button', { class: 'btn primary block', type: 'button', onClick: enableSync }, 'Turn on Google Drive sync'),
           ]),
-      h('div', { class: 'card stack' }, h('h2', {}, 'Raspberry Pi backup'),
+      panel('Raspberry Pi backup',
         h('p', { class: 'muted small' }, 'The Never Forget Backup add-on in Home Assistant copies the encrypted vault from Google Drive every hour and keeps 30 days of versions. Every device also keeps its own encrypted copy, so nothing is lost when the Pi is off.'),
         Sync.configured() && h('button', { class: 'btn ghost block', type: 'button', onClick: () => Sync.startAuth('pi') }, 'Get a connection code for the Pi')),
-      h('div', { class: 'card stack' }, h('h2', {}, 'Security'),
+      panel('Security',
         h('label', { class: 'field' }, h('span', {}, 'Auto-lock after inactivity'), select('autoLockMin', [[1, '1 minute'], [5, '5 minutes'], [15, '15 minutes'], [30, '30 minutes'], [60, '1 hour']])),
         h('label', { class: 'field' }, h('span', {}, 'Clear clipboard after copying'), select('clipClearSec', [[15, '15 seconds'], [30, '30 seconds'], [60, '1 minute'], [0, 'Never']])),
         h('label', { class: 'check' }, lockHide, h('span', {}, 'Lock immediately when I switch apps')),
         h('button', { class: 'btn ghost block', type: 'button', onClick: changeMaster }, 'Change master password'),
         h('button', { class: 'btn ghost block', type: 'button', onClick: newRecovery }, 'Create a new recovery key'),
         h('button', { class: 'btn ghost block', type: 'button', onClick: () => go('health') }, 'Run security check')),
-      h('div', { class: 'card stack' }, h('h2', {}, 'Backups, import & export'),
+      panel('Backups, import & export',
         h('p', { class: 'muted small' }, `Last manual backup: ${fmtDate(st.lastBackupAt)}. Backup files stay double-encrypted.`),
         h('button', { class: 'btn ghost block', type: 'button', onClick: () => go('trash') }, `Recently deleted (${trashed().length})`),
         h('button', { class: 'btn ghost block', type: 'button', onClick: exportBackup }, 'Download encrypted backup'),
         h('button', { class: 'btn ghost block', type: 'button', onClick: mergeBackup }, 'Merge from a backup file'),
         h('button', { class: 'btn ghost block', type: 'button', onClick: importCsv }, 'Import CSV (LastPass, Bitwarden, Chrome, Firefox)'),
         h('button', { class: 'btn ghost block danger-text', type: 'button', onClick: exportCsv }, 'Export unencrypted CSV')),
-      h('div', { class: 'card stack' }, h('h2', {}, 'About'),
+      panel('About',
         h('p', { class: 'small' }, 'Version ', h('strong', {}, VERSION), ' · ',
           COMMIT && COMMIT !== 'dev'
             ? h('a', { href: `${REPO}/commit/${COMMIT}`, target: '_blank', rel: 'noopener noreferrer' }, `build ${COMMIT}`)

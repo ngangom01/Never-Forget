@@ -5,6 +5,13 @@ Usage: python tests/e2e_security.py <app folder> <output folder for screenshots>
 import sys, os, subprocess, time, re, hashlib
 from playwright.sync_api import sync_playwright
 
+def open_settings(page):
+    """Opens Settings with every section expanded (sections are collapsible)."""
+    page.click('[aria-label="Settings"]')
+    btn = page.locator('.settings-tools button:text-is("Expand all")')
+    if btn.count():
+        btn.click()
+
 root, shots = sys.argv[1], sys.argv[2]
 os.makedirs(shots, exist_ok=True)
 CHROME = os.environ.get('CHROME', '/usr/bin/google-chrome')
@@ -73,7 +80,7 @@ try:
         pg.wait_for_selector('text=Security check: 1 breached')
 
         # version in Settings
-        pg.click('[aria-label="Settings"]')
+        open_settings(pg)
         about = pg.inner_text('.card:has(h2:text-is("About"))')
         assert re.search(r'Version \d+\.\d+\.\d+ · (build [0-9a-f]{7}|unofficial build)', about), about
         b.close()

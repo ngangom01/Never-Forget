@@ -81,7 +81,7 @@ textarea.input { resize: vertical; }
 
 /* app */
 .screen { max-width: 720px; margin: 0 auto; min-height: 100vh; }
-.topbar { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: .6rem; padding: calc(env(safe-area-inset-top, 0px) + .6rem) 1rem .6rem; background: color-mix(in srgb, var(--bg) 88%, transparent); backdrop-filter: blur(10px); border-bottom: 1px solid var(--line); }
+.topbar { position: sticky; top: 0; z-index: 5; display: flex; align-items: center; gap: .6rem; padding: calc(env(safe-area-inset-top, 0px) + .6rem) 1rem .6rem; background: var(--bg); border-bottom: 1px solid var(--line); }
 .topbar h1 { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .content { padding: 1rem 1rem calc(6rem + var(--safe-b)); }
 .content.stack, form.content { display: flex; flex-direction: column; gap: 1rem; }
@@ -212,3 +212,15 @@ textarea.input { resize: vertical; }
 
 /* group headers stay visible under the top bar while you scroll through a group */
 .group-head { position: sticky; top: var(--topbar-h, 61px); z-index: 4; background: var(--bg); }
+
+/* collapsible settings sections */
+.settings-tools { display: flex; justify-content: flex-end; margin-bottom: -.4rem; }
+details.panel { padding: 0; }
+details.panel > summary { list-style: none; display: flex; align-items: center; gap: .6rem; padding: 1rem 1.1rem; cursor: pointer; min-height: 52px; }
+details.panel > summary::-webkit-details-marker { display: none; }
+details.panel > summary h2 { flex: 1; }
+details.panel > summary .chev { transform: rotate(45deg); margin: 0 .3rem; }
+details.panel:not([open]) > summary .chev { transform: rotate(-45deg); }
+details.panel[open] > summary { border-bottom: 1px solid var(--line); }
+details.panel > .panel-body { padding: 1rem 1.1rem 1.1rem; }
+/* solid top bar and group headers: no see-through blur, crisp text on iPhone */

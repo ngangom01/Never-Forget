@@ -1,5 +1,13 @@
 import sys, os, subprocess, time, re
 from playwright.sync_api import sync_playwright
+
+def open_settings(page):
+    """Opens Settings with every section expanded (sections are collapsible)."""
+    page.click('[aria-label="Settings"]')
+    btn = page.locator('.settings-tools button:text-is("Expand all")')
+    if btn.count():
+        btn.click()
+
 root, shots = sys.argv[1], sys.argv[2]
 srv = subprocess.Popen([sys.executable, '-m', 'http.server', '8767', '-d', root], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL); time.sleep(1)
 errors = []; MP = 'Tangerine-Orbit-Velvet-42'; hits = []

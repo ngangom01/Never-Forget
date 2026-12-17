@@ -2,6 +2,13 @@ import sys, json, subprocess, time, os, re
 from urllib.parse import urlparse, parse_qs
 from playwright.sync_api import sync_playwright
 
+def open_settings(page):
+    """Opens Settings with every section expanded (sections are collapsible)."""
+    page.click('[aria-label="Settings"]')
+    btn = page.locator('.settings-tools button:text-is("Expand all")')
+    if btn.count():
+        btn.click()
+
 root, shots = sys.argv[1], sys.argv[2]
 os.makedirs(shots, exist_ok=True)
 srv = subprocess.Popen([sys.executable, '-m', 'http.server', '8765', '-d', root], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -83,7 +90,7 @@ try:
         A.click('button:has-text("Save")'); A.wait_for_selector('text=Last edited'); back(A)
 
         # add passkey
-        A.click('[aria-label="Settings"]'); A.click('text=Add a passkey on this device')
+        open_settings(A); A.click('text=Add a passkey on this device')
         A.wait_for_selector('.toast:text-is("Passkey added")')
         assert A.locator('.item small:has-text("Added")').count() == 1
 
@@ -128,7 +135,7 @@ try:
 
         B.click('[aria-label="Back"]')
         # change master password on B, A sees new password after sync
-        B.click('[aria-label="Settings"]'); B.click('text=Change master password')
+        open_settings(B); B.click('text=Change master password')
         ins = B.locator('.modal input'); NEW = 'Quiet-Harbor-Lantern-2027!'
         ins.nth(0).fill(MP); ins.nth(1).fill(NEW); ins.nth(2).fill(NEW); B.click('.modal button[type=submit]')
         B.wait_for_selector('text=Master password changed'); time.sleep(3)
@@ -144,7 +151,7 @@ try:
         B.wait_for_selector('text=Netflix')
 
         # Pi code flow
-        A.click('[aria-label="Settings"]'); A.click('text=Get a connection code for the Pi')
+        open_settings(A); A.click('text=Get a connection code for the Pi')
         A.wait_for_selector('text=4/PI-TEST-CODE')
         A.screenshot(path=f'{shots}/v2-6-pi.png')
 
@@ -152,7 +159,7 @@ try:
         A.click('.modal button:text-is("Close")')
         A.click('text=Unlock with password') if A.locator('#unlock').count() else None
         if A.locator('#unlock').count():
-            unlock_pw(A, NEW); A.wait_for_selector('text=Netflix'); A.click('[aria-label="Settings"]')
+            unlock_pw(A, NEW); A.wait_for_selector('text=Netflix'); open_settings(A)
         with A.expect_download() as dl:
             A.click('text=Download encrypted backup')
         bk = os.path.join(shots, 'v2-backup.json'); dl.value.save_as(bk)
@@ -190,7 +197,7 @@ try:
         D.screenshot(path=f'{shots}/v2-7-qr-filled.png')
         D.click('button:has-text("Save")'); D.wait_for_selector('text=One-time code')
         back(D); D.click('button.chip:text-is("2FA codes")'); assert D.locator('.item').count() == 1
-        D.click('[aria-label="Settings"]'); D.click('text=Set up 2FA on this device')
+        open_settings(D); D.click('text=Set up 2FA on this device')
         D.fill('.modal input', MP); D.click('.modal button[type=submit]')
         D.wait_for_selector('.toast:text-is("Two-factor unlock is ready on this device")')
         D.click('text=Turn on two-factor unlock'); D.click('.modal button[type=submit]')
@@ -205,7 +212,7 @@ try:
         D.fill('#unlock', MP); D.click('button:text-is("Unlock (password + passkey)")'); D.wait_for_selector('text=GitLab')
         D.click('[aria-label="Lock now"]'); D.click('text=Use recovery key'); D.fill('.modal input', dcode); D.click('.modal button[type=submit]')
         D.wait_for_selector('text=GitLab')
-        D.click('[aria-label="Settings"]'); D.click('text=Turn off two-factor unlock')
+        open_settings(D); D.click('text=Turn off two-factor unlock')
         ins = D.locator('.modal input'); ins.nth(0).fill(MP); ins.nth(1).fill(MP); D.click('.modal button[type=submit]')
         D.wait_for_selector('text=Two-factor unlock is off'); back(D); D.click('[aria-label="Lock now"]')
         unlock_pw(D); D.wait_for_selector('text=GitLab')
