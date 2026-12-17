@@ -29,6 +29,13 @@ Protect the GitHub account with a **passkey or 2FA**: whoever controls the repo 
    Columns are matched by their header names: `url, name, grouping, fav, owner, username, password, totp, extra`; any other column is ignored.
    The `owner` column fills the two people (e.g. Shakti / Roshni); "Shared" or empty means shared. Delete the CSV afterwards.
 
+## Sharing the vault with your partner (both see everything)
+Use one Google account just for the vault (e.g. a new Gmail address), not your personal one:
+- Both of you sign in to **Google Drive sync** with that account; the Raspberry Pi add-on uses it too.
+- Your personal Gmail and Drive stay private; that account only ever holds the encrypted vault file.
+- Each person adds their own passkey on their own phone (Settings → Add a passkey), so both can unlock with Face ID.
+- Moving an existing vault there: Settings → Turn off sync on this device → Turn on Google Drive sync → sign in with the vault account.
+
 ## 4. Every other device
 Open the app → **I already have a vault: get it from Google Drive** → sign in → unlock with master password (or the Apple passkey on iPad/Mac).
 - **Pixel or Chrome on the PC:** Settings → **Add a passkey on this device** and save it to *Google Password Manager*. It then works on both.
