@@ -1097,7 +1097,7 @@ function settingsView() {
   // --- sync ---
   const enableSync = () => { localStorage.setItem(SYNC_ON, '1'); localStorage.setItem(PENDING, '1'); if (Sync.token()) { syncNow(); render(); } else Sync.startAuth('sync'); };
   const disableSync = async () => {
-    const ok = await modal({ title: 'Turn off sync on this device?', text: 'Your vault stays on this device. The copy in Google Drive is not deleted.', ok: 'Turn off' });
+    const ok = await modal({ title: 'Turn off sync on this device?', text: 'Your vault stays on this device. The copy in Google Drive is not deleted. To move to another Google account, turn sync on again and pick that account.', ok: 'Turn off' });
     if (!ok) return;
     localStorage.removeItem(SYNC_ON); Sync.clearToken(); setSync('idle'); render();
   };

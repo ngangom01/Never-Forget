@@ -31,10 +31,11 @@ export function startAuth(purpose = 'sync', { silent = false } = {}) {
     client_id: GOOGLE_CLIENT_ID, redirect_uri: redirectUri(), scope: SCOPE, state, include_granted_scopes: 'true',
   });
   if (purpose === 'pi') {
-    p.set('response_type', 'code'); p.set('access_type', 'offline'); p.set('prompt', 'consent');
+    p.set('response_type', 'code'); p.set('access_type', 'offline'); p.set('prompt', 'consent select_account');
   } else {
     p.set('response_type', 'token');
-    if (silent) p.set('prompt', 'none');
+    // Interactive sign-in always shows Google's account picker, so you can switch to another account.
+    p.set('prompt', silent ? 'none' : 'select_account');
   }
   location.assign(`${AUTH}?${p}`);
 }
