@@ -36,7 +36,10 @@ recovery key   ──HKDF────────────────┘
 | Encryption | Two independent layers with separate keys; a break in one cipher alone reveals nothing |
 | Tamper detection | Both layers and every key slot are authenticated; changed files fail to open |
 | Network | Strict Content-Security-Policy: only the app's own files run, and the only allowed connection is the Google Drive API |
-| Code updates | New versions install only when you tap **Install**, so changed code on the host can't silently swap in |
+| Code updates | New versions install only when you tap **Install**; the banner and Settings show the version and the commit it was built from |
+| Privacy screen | The vault is covered when the app goes to the background, so it never appears in the app switcher |
+| Breach check | Security check compares passwords with Have I Been Pwned using k-anonymity: only 5 characters of each SHA-1 hash are sent, with padding |
+| Tests | Every push runs unit and browser tests (GitHub Actions); the site is deployed only if they pass |
 | Two-factor unlock | Optional. The key needs Argon2id(password) **and** the passkey's PRF secret combined; either alone is useless |
 | Third-party code | Bundled in `vendor/`: audited crypto ([@noble/ciphers](https://github.com/paulmillr/noble-ciphers) 1.3.0, [hash-wasm](https://github.com/Daninet/hash-wasm) 4.13.0) and the [jsQR](https://github.com/cozmo/jsQR) 1.4.0 QR decoder. Nothing loads from other sites |
 | Rendering | Vault content is always shown as text; only http/https links open |
@@ -65,4 +68,6 @@ Add one passkey from an Apple device and one from your Pixel or Chrome. The mast
 | `crypto.js` | Generator, strength meter, TOTP, CSV import/export, merge |
 | `config.js` | Your Google Client ID (public, not secret) |
 | `never_forget_backup/` | Home Assistant add-on for Raspberry Pi backups |
-| `tests/` | Unit tests (`node tests/vault.test.mjs`, `node tests/crypto.test.mjs`) and browser end-to-end test |
+| `tests/` | Unit tests (`node tests/*.test.mjs`) and browser tests (`python tests/e2e_*.py . out`), all with made-up data |
+| `.github/workflows/ci.yml` | Runs the tests on every push and deploys the app to GitHub Pages after they pass |
+| `version.js` | App version; the deploy stamps in the commit and date |

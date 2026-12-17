@@ -1,10 +1,13 @@
 # Setup (once, about 20 minutes)
 
 ## 1. Turn on hosting
-GitHub repo → **Settings → Pages** → Source: *Deploy from a branch* → `main` / `(root)` → Save.
+GitHub repo → **Settings → Pages** → Source: **GitHub Actions**. Every push to `main` then runs all tests and publishes
+the app only if they pass, stamped with its commit (see Settings → About in the app).
 The app appears at `https://ngangom01.github.io/Never-Forget/` after a minute.
 
 Protect the GitHub account with a **passkey or 2FA**: whoever controls the repo controls the app code.
+Then repo **Settings → Rules → Rulesets → New branch ruleset**: name *Protect main*, enforcement *Active*, target *Default branch*,
+tick **Restrict deletions** and **Block force pushes** → Create.
 
 ## 2. Google Drive sync (Google Cloud Console)
 1. Go to <https://console.cloud.google.com> and create a project called **Never Forget**.
@@ -27,7 +30,7 @@ Protect the GitHub account with a **passkey or 2FA**: whoever controls the repo 
 5. Settings → **Turn on Google Drive sync** → sign in with Google.
 6. Settings → **Import CSV**: in Excel use *File → Save As → CSV UTF-8* (comma or semicolon both work).
    Columns are matched by their header names: `url, name, grouping, fav, owner, username, password, totp, extra`; any other column is ignored.
-   The `owner` column fills the two people (e.g. Shakti / Roshni); "Shared" or empty means shared. Delete the CSV afterwards.
+   The `owner` column fills the two people (e.g. Alex / Sam); "Shared" or empty means shared. Delete the CSV afterwards.
 
 ## Sharing the vault with your partner (both see everything)
 Use one Google account just for the vault (e.g. a new Gmail address), not your personal one:

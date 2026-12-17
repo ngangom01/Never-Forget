@@ -76,6 +76,6 @@ assert.equal(m.entries.find((e) => e.id === '2').updatedAt, 5);
 assert.equal(m.added, 1); assert.equal(m.updated, 1);
 
 // German Excel (semicolons) + owner column
-const de = C.entriesFromCsv('\uFEFFurl;name;grouping;fav;owner;username;password\r\nhttps://a.de;A;Bank\\Roshni;0;Roshni;u;"p;w"\r\n');
-assert.equal(de[0].password, 'p;w'); assert.equal(de[0].ownerName, 'Roshni'); assert.equal(de[0].folder, 'Bank/Roshni');
+const de = C.entriesFromCsv('\uFEFFurl;name;grouping;fav;owner;username;password\r\nhttps://a.de;A;Bank\\Sam;0;Sam;u;"p;w"\r\n');
+assert.equal(de[0].password, 'p;w'); assert.equal(de[0].ownerName, 'Sam'); assert.equal(de[0].folder, 'Bank/Sam');
 console.log('All crypto tests passed');

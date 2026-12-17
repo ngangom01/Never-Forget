@@ -84,7 +84,8 @@ export async function open(vk, payload) {
 // ---------- key slots ----------
 
 function checkArgon(p) {
-  if (p.kdf !== 'argon2id' || !(p.m >= 19456 && p.m <= 1048576) || !(p.t >= 1 && p.t <= 10) || !(p.p >= 1 && p.p <= 4)) {
+  // Bounds also stop a doctored file from demanding so much memory that unlocking crashes a phone.
+  if (p.kdf !== 'argon2id' || !(p.m >= 19456 && p.m <= 262144) || !(p.t >= 1 && p.t <= 10) || !(p.p >= 1 && p.p <= 4)) {
     throw new Error('Unsafe key derivation parameters');
   }
 }

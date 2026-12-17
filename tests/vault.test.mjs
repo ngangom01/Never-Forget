@@ -29,6 +29,8 @@ await assert.rejects(V.unlockWithPasskey(tam, 'cred_ABC-123_xyzxyzxyzxyzxyz', pr
 // argon params downgrade rejected
 const weak = structuredClone(file); weak.slots[0].params.m = 1024;
 await assert.rejects(V.unlockWithPassword(weak, 'x'), /Unsafe/);
+const huge = structuredClone(file); huge.slots[0].params.m = 1048576; // 1 GiB: refused before any work
+await assert.rejects(V.unlockWithPassword(huge, 'x'), /Unsafe/);
 
 // both layers: tamper outer ciphertext
 const t = structuredClone(file); const ct = b64.from(t.payload.ct); ct[40] ^= 1; t.payload.ct = b64.to(ct);

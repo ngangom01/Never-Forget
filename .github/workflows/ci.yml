@@ -1,0 +1,82 @@
+# Runs every test on each push and pull request. On main, the app is published to GitHub Pages only
+# after all tests pass, stamped with the commit it was built from (shown in Settings and the update banner).
+name: Test and deploy
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pages-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install test tools
+        run: pip install "playwright>=1.45,<2"
+      - name: Unit tests (crypto, vault format)
+        run: |
+          node tests/crypto.test.mjs
+          node tests/vault.test.mjs
+      - name: Raspberry Pi add-on compiles
+        run: python -m py_compile never_forget_backup/run.py
+      - name: Browser tests (uses the runner's Google Chrome)
+        env:
+          CHROME: /usr/bin/google-chrome
+        run: |
+          python tests/e2e_browser.py . out/browser
+          python tests/e2e_people_theme.py . out/people
+          python tests/e2e_icons.py . out/icons
+          python tests/e2e_security.py . out/security
+      - name: Keep screenshots when something fails
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-screenshots
+          path: out/
+          retention-days: 7
+
+  deploy:
+    needs: test
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Stamp version with commit and date
+        run: |
+          SHORT="${GITHUB_SHA::7}"
+          sed -i "s/export const COMMIT = 'dev';/export const COMMIT = '${SHORT}';/; s/export const BUILT = '';/export const BUILT = '$(date -u +%Y-%m-%d)';/" version.js
+          sed -i "s/-dev'; \/\//-${SHORT}'; \/\//" sw.js
+          grep -q "${SHORT}" version.js && grep -q "${SHORT}" sw.js
+      - name: Publish only the app (not tests, docs or the add-on)
+        run: |
+          mkdir _site
+          cp -r index.html styles.css manifest.json app.js crypto.js vault.js passkey.js sync.js config.js version.js sw.js vendor icons _site/
+          cp -r splash _site/ 2>/dev/null || true
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+      - id: deployment
+        uses: actions/deploy-pages@v4

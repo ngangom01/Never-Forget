@@ -64,7 +64,7 @@ def back(pg): pg.click('[aria-label="Back"]')
 
 try:
     with sync_playwright() as p:
-        b = p.chromium.launch(executable_path='/usr/bin/google-chrome', args=['--no-sandbox'])
+        b = p.chromium.launch(executable_path=os.environ.get('CHROME', '/usr/bin/google-chrome'), args=['--no-sandbox'])
         A = device(b, 'A')
         A.goto(BASE)
         A.screenshot(path=f'{shots}/v2-1-setup.png')

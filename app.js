@@ -2,6 +2,7 @@ import * as C from './crypto.js';
 import * as V from './vault.js';
 import * as P from './passkey.js';
 import * as Sync from './sync.js';
+import { VERSION, COMMIT, BUILT, REPO } from './version.js';
 
 const STORE = 'nf.vault';
 const STORE_PREV = 'nf.vault.prev';
@@ -424,6 +425,19 @@ setInterval(() => {
   if (S.vk && S.data && Date.now() - S.lastActivity > S.data.settings.autoLockMin * 60000) lock('Locked after inactivity');
 }, 5000);
 setInterval(() => { if (S.vk && syncOn()) syncNow(); }, 5 * 60000);
+// ---------- privacy screen ----------
+// iOS and Android take a screenshot for the app switcher when you leave the app; cover the vault first.
+// On touch devices the cover also goes up when the app loses focus (start of the app-switcher gesture).
+const touchDevice = matchMedia('(pointer: coarse)').matches;
+function showPrivacy() {
+  if (!S.vk || document.querySelector('.privacy-screen')) return;
+  document.body.append(h('div', { class: 'privacy-screen', 'aria-hidden': 'true' }, h('div', { class: 'logo' }, icon('shield'))));
+}
+function hidePrivacy() { if (!document.hidden) document.querySelector('.privacy-screen')?.remove(); }
+window.addEventListener('pagehide', showPrivacy);
+if (touchDevice) { window.addEventListener('blur', showPrivacy); window.addEventListener('focus', hidePrivacy); }
+document.addEventListener('visibilitychange', () => { if (document.hidden) showPrivacy(); else hidePrivacy(); });
+
 document.addEventListener('visibilitychange', () => {
   if (!S.vk) return;
   if (document.hidden) {
@@ -452,6 +466,9 @@ function render() {
     settings: settingsView, recovery: recoveryView, trash: trashView,
   };
   app.append((views[S.view] || listView)());
+  // sticky group headers sit just below the top bar, whose height depends on the device's safe area
+  const bar = app.querySelector('.topbar');
+  if (bar) document.documentElement.style.setProperty('--topbar-h', `${bar.offsetHeight}px`);
 }
 
 function brand() {
@@ -653,7 +670,69 @@ function healthCounts() {
   logins.forEach((e) => counts.set(e.password, (counts.get(e.password) || 0) + 1));
   const reused = logins.filter((e) => counts.get(e.password) > 1);
   const old = logins.filter((e) => Date.now() - (e.passwordChangedAt || e.updatedAt || 0) > 365 * 86400000);
-  return { weak, reused, old, total: logins.length };
+  const bh = S.data.settings.breach?.hits || {};
+  // a result only counts while the password is still the one that was checked
+  const breached = logins.filter((e) => bh[e.id] && bh[e.id].at === (e.passwordChangedAt || e.createdAt || 0));
+  return { weak, reused, old, breached, total: logins.length };
+}
+
+// ---------- breached-password check (Have I Been Pwned, k-anonymity) ----------
+// Only the first 5 characters of each password's SHA-1 hash leave the device; the service answers with
+// every known hash starting with them (padded with decoys), and the match is done here.
+const HIBP = 'https://api.pwnedpasswords.com/range/';
+async function sha1Hex(text) {
+  const d = new Uint8Array(await crypto.subtle.digest('SHA-1', new TextEncoder().encode(text)));
+  return Array.from(d, (b) => b.toString(16).padStart(2, '0')).join('').toUpperCase();
+}
+async function checkBreaches(onProgress) {
+  const logins = live().filter((e) => e.type !== 'note' && e.password);
+  const byHash = new Map();
+  for (const e of logins) {
+    const hh = await sha1Hex(e.password);
+    if (!byHash.has(hh)) byHash.set(hh, []);
+    byHash.get(hh).push(e);
+  }
+  const byPrefix = new Map();
+  for (const hh of byHash.keys()) {
+    const p = hh.slice(0, 5);
+    if (!byPrefix.has(p)) byPrefix.set(p, []);
+    byPrefix.get(p).push(hh);
+  }
+  const prefixes = [...byPrefix.keys()];
+  const hits = {};
+  let done = 0, failed = 0;
+  let pad = true; // padding hides how many hashes matched; dropped only if the browser can't send it
+  const get = async (p) => {
+    if (pad) {
+      try { return await fetch(HIBP + p, { headers: { 'Add-Padding': 'true' }, cache: 'no-store', referrerPolicy: 'no-referrer' }); } catch { pad = false; }
+    }
+    return fetch(HIBP + p, { cache: 'no-store', referrerPolicy: 'no-referrer' });
+  };
+  const worker = async () => {
+    while (prefixes.length) {
+      const p = prefixes.pop();
+      try {
+        const res = await get(p);
+        if (!res.ok) throw new Error(String(res.status));
+        const found = new Map();
+        for (const line of (await res.text()).split('\n')) {
+          const [suffix, n] = line.trim().split(':');
+          if (suffix && +n > 0) found.set(p + suffix.toUpperCase(), +n);
+        }
+        for (const hh of byPrefix.get(p)) {
+          const n = found.get(hh);
+          if (n) for (const e of byHash.get(hh)) hits[e.id] = { count: n, at: e.passwordChangedAt || e.createdAt || 0 };
+        }
+      } catch { failed++; }
+      done++;
+      onProgress?.(done, done + prefixes.length);
+    }
+  };
+  await Promise.all(Array.from({ length: 6 }, worker));
+  if (failed && failed === done) throw new Error('offline');
+  S.data.settings.breach = { checkedAt: Date.now(), hits, incomplete: failed > 0 };
+  await save();
+  return { found: Object.keys(hits).length, failed };
 }
 
 // Long press (or right-click) on an element. Returns a function that tells a click handler to ignore
@@ -841,8 +920,8 @@ function listView() {
       !pkCount && P.passkeysAvailable() && entries.length > 0 && h('button', { class: 'banner', type: 'button', onClick: () => go('settings') }, 'Unlock faster with Face ID or fingerprint: add a passkey.'),
       Sync.configured() && !syncOn() && entries.length > 0 && h('button', { class: 'banner warn', type: 'button', onClick: () => go('settings') }, 'This vault only lives on this device. Turn on sync to keep it on all your devices.'),
       !Sync.configured() && entries.length > 0 && Date.now() - (st.lastBackupAt || 0) > 30 * 86400000 && h('button', { class: 'banner warn', type: 'button', onClick: () => go('settings') }, 'Download an encrypted backup of your vault.'),
-      (hc.weak.length || hc.reused.length) ? h('button', { class: 'banner', type: 'button', onClick: () => go('health') },
-        `Security check: ${hc.weak.length} weak, ${hc.reused.length} reused passwords`) : null,
+      (hc.weak.length || hc.reused.length || hc.breached.length) ? h('button', { class: `banner ${hc.breached.length ? 'warn' : ''}`, type: 'button', onClick: () => go('health') },
+        `Security check: ${hc.breached.length ? `${hc.breached.length} breached, ` : ''}${hc.weak.length} weak, ${hc.reused.length} reused passwords`) : null,
       listEl,
       trashed().length > 0 && h('button', { class: 'link-btn trash-link', type: 'button', onClick: () => go('trash') }, `Recently deleted (${trashed().length})`)),
     fab, selBar);
@@ -1048,11 +1127,33 @@ function healthView() {
     h('p', { class: 'muted small' }, desc),
     items.length ? h('div', { class: 'list' }, items.map((e) => h('button', { class: 'item-main', type: 'button', onClick: () => go('detail', { selectedId: e.id }) },
       avatar(e), h('div', { class: 'item-text' }, h('strong', {}, e.name), h('small', {}, e.username || hostOf(e.url)))))) : h('p', { class: 'good-text' }, 'All clear.'));
-  const score = hc.total ? Math.round(100 * (1 - new Set([...hc.weak, ...hc.reused]).size / hc.total)) : 100;
+  const score = hc.total ? Math.round(100 * (1 - new Set([...hc.weak, ...hc.reused, ...hc.breached]).size / hc.total)) : 100;
+  const br = S.data.settings.breach;
+  const status = h('p', { class: 'muted small', 'aria-live': 'polite' },
+    br?.checkedAt ? `Last checked ${fmtDate(br.checkedAt)}${br.incomplete ? ' (some checks failed, run again)' : ''}.` : 'Not checked yet.');
+  const runBtn = h('button', { class: 'btn primary block', type: 'button' }, br?.checkedAt ? 'Check again' : 'Check for breached passwords');
+  runBtn.addEventListener('click', async () => {
+    if (!navigator.onLine) return toast('You are offline', 'bad');
+    runBtn.disabled = true;
+    try {
+      const r = await checkBreaches((d, t) => { status.textContent = `Checking… ${d} of ${t}`; });
+      toast(r.found ? `${r.found} password${r.found === 1 ? '' : 's'} found in known breaches` : 'No breached passwords found');
+      render();
+    } catch { toast('Could not reach the breach database', 'bad'); runBtn.disabled = false; status.textContent = 'Check failed. Try again later.'; }
+  });
+  const breachedSorted = [...hc.breached].sort((a, b) => (br.hits[b.id]?.count || 0) - (br.hits[a.id]?.count || 0));
   return h('div', { class: 'screen' },
     topbar('Security check', { backTo: 'list' }),
     h('div', { class: 'content stack' },
-      h('div', { class: 'card score' }, h('div', { class: 'big' }, `${score}%`), h('p', { class: 'muted' }, `of your ${hc.total} passwords are unique and strong`)),
+      h('div', { class: 'card score' }, h('div', { class: 'big' }, `${score}%`), h('p', { class: 'muted' }, `of your ${hc.total} passwords are unique, strong and not breached`)),
+      h('div', { class: 'card stack' },
+        h('div', { class: 'row between' }, h('h2', {}, 'Breached passwords'), br?.checkedAt && h('span', { class: `pill ${hc.breached.length ? 'bad' : 'good'}` }, String(hc.breached.length))),
+        h('p', { class: 'muted small' }, 'Compares your passwords with Have I Been Pwned\'s list of passwords leaked in data breaches. Your passwords never leave this device: only the first 5 characters of a one-way scramble (hash) of each are sent.'),
+        status,
+        breachedSorted.length > 0 && h('div', { class: 'list' }, breachedSorted.map((e) => h('button', { class: 'item-main', type: 'button', onClick: () => go('detail', { selectedId: e.id }) },
+          avatar(e), h('div', { class: 'item-text' }, h('strong', {}, e.name),
+            h('small', {}, `Seen ${br.hits[e.id].count.toLocaleString()} times in breaches · change it`))))),
+        runBtn),
       section('Weak passwords', 'Easy to guess. Replace them using the generator.', hc.weak),
       section('Reused passwords', 'If one site leaks, every account sharing that password is at risk.', hc.reused),
       section('Not changed in a year', 'Consider rotating important ones (email, bank).', hc.old)));
@@ -1462,15 +1563,34 @@ function settingsView() {
         h('button', { class: 'btn ghost block', type: 'button', onClick: importCsv }, 'Import CSV (LastPass, Bitwarden, Chrome, Firefox)'),
         h('button', { class: 'btn ghost block danger-text', type: 'button', onClick: exportCsv }, 'Export unencrypted CSV')),
       h('div', { class: 'card stack' }, h('h2', {}, 'About'),
+        h('p', { class: 'small' }, 'Version ', h('strong', {}, VERSION), ' · ',
+          COMMIT && COMMIT !== 'dev'
+            ? h('a', { href: `${REPO}/commit/${COMMIT}`, target: '_blank', rel: 'noopener noreferrer' }, `build ${COMMIT}`)
+            : 'unofficial build',
+          BUILT ? ` · ${BUILT}` : ''),
         h('p', { class: 'muted small' }, `${n} items · AES-256-GCM inside XChaCha20-Poly1305 · Argon2id (${Math.round((pw?.params.m || 0) / 1024)} MiB) · ${tfOn ? 'two-factor unlock on' : `${pks.length} passkey${pks.length === 1 ? '' : 's'}`}`),
         h('button', { class: 'btn ghost block danger-text', type: 'button', onClick: eraseAll }, 'Erase vault from this device'))));
 }
 
 // ---------- updates: new code only installs when you tap ----------
-function showUpdateBanner(reg) {
+const versionLabel = (v, c, built) => `${v}${c && c !== 'dev' ? ` · build ${c}` : ' · unofficial build'}${built ? ` · ${built}` : ''}`;
+// Reads the version of the update waiting to be installed, straight from the server.
+async function fetchServerVersion() {
+  try {
+    const txt = await (await fetch('./version.js', { cache: 'no-store' })).text();
+    const get = (k) => (txt.match(new RegExp(`${k} = '([^']*)'`)) || [])[1] || '';
+    return { v: get('VERSION'), c: get('COMMIT'), b: get('BUILT') };
+  } catch { return null; }
+}
+async function showUpdateBanner(reg) {
+  if (document.querySelector('.update-bar')) return;
+  const info = await fetchServerVersion();
   if (document.querySelector('.update-bar')) return;
   const bar = h('div', { class: 'update-bar', role: 'status' },
-    h('span', {}, 'A new version of Never Forget is available.'),
+    h('div', { class: 'update-text' },
+      h('strong', {}, 'Update available'),
+      h('small', {}, info?.v ? `New: ${versionLabel(info.v, info.c, info.b)}` : 'A new version of Never Forget is ready.'),
+      h('small', { class: 'muted' }, `You have: ${versionLabel(VERSION, COMMIT, BUILT)}`)),
     h('button', { class: 'btn primary', type: 'button', onClick: () => reg.waiting?.postMessage('SKIP_WAITING') }, 'Install'));
   document.body.append(bar);
 }
