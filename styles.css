@@ -130,3 +130,17 @@ textarea.input { resize: vertical; }
 .modal p { margin: 0; }
 .toast { position: fixed; left: 50%; transform: translateX(-50%); bottom: calc(5.5rem + var(--safe-b)); z-index: 30; background: var(--text); color: var(--bg); padding: .6rem 1rem; border-radius: 10px; font-size: .9rem; max-width: calc(100vw - 2rem); box-shadow: 0 6px 20px rgb(0 0 0 / .3); }
 .toast.bad { background: var(--bad); color: #fff; }
+
+.btn.big { min-height: 56px; font-size: 1.05rem; display: flex; align-items: center; justify-content: center; gap: .5rem; }
+.sync-line { display: block; width: 100%; background: none; border: 0; text-align: left; color: var(--muted); font-size: .85rem; padding: 0 0 .6rem; cursor: pointer; }
+.sync-line:empty { display: none; }
+.item-main.static { cursor: default; }
+.avatar.key { background: var(--surface2); color: var(--text); }
+.modal p { white-space: pre-line; overflow-wrap: anywhere; }
+#recovery-code { font-size: 1.1rem; letter-spacing: .04em; }
+.update-bar { position: fixed; left: 50%; transform: translateX(-50%); top: calc(env(safe-area-inset-top, 0px) + .6rem); z-index: 40; display: flex; gap: .8rem; align-items: center; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: .5rem .5rem .5rem 1rem; box-shadow: 0 8px 24px rgb(0 0 0 / .3); max-width: calc(100vw - 1.2rem); font-size: .9rem; }
+@media print {
+  body * { visibility: hidden; }
+  #recovery-code, #recovery-code * { visibility: visible; }
+  #recovery-code { position: absolute; top: 2cm; left: 2cm; font-size: 18pt; color: #000; background: none; }
+}

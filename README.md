@@ -1,73 +1,65 @@
-# Vaultkeep — personal password manager (MVP)
+# Never Forget
 
-A LastPass-style password manager that runs as an installable web app (PWA) on iPhone, Android, Mac, Windows and Linux.
-Everything is encrypted on your device. There is no server, no account and no tracking.
+A personal, LastPass-style password manager that runs on iPhone, iPad, Pixel, Mac and Windows as an installable web app.
 
-## Features
-- Master-password-protected vault, AES-256-GCM encryption, PBKDF2-SHA256 (600,000 iterations)
-- Logins (name, website, username, password, folder, notes, favorite) and secure notes
-- Built-in authenticator codes (TOTP): paste a 2FA key or `otpauth://` link
-- Password generator (length 8–64, character sets, avoid look-alikes), strength meter
-- Search, filters (favorites, logins, notes, folders)
-- One-tap copy; clipboard auto-clears (default 30 s)
-- Auto-lock after inactivity (default 5 min), optional lock when switching apps
-- Security check: weak, reused and old passwords
-- Import CSV from LastPass, Bitwarden, Chrome/Edge, Firefox
-- Encrypted backup export, restore, and **merge** (how you sync between devices)
-- Works fully offline after first load
+- **Passkey unlock** with Face ID, Touch ID or fingerprint (WebAuthn PRF)
+- **Double encryption**: AES-256-GCM inside XChaCha20-Poly1305, with independent keys
+- **Auto sync** through a hidden app folder in your Google Drive (Google only ever sees encrypted data)
+- **Raspberry Pi backups**: a Home Assistant add-on keeps 30 days of encrypted versions
+- **Works offline**: every device keeps its own encrypted copy, and changes sync when back online
+- Built-in authenticator (2FA) codes, password generator, security check, LastPass/Bitwarden/Chrome CSV import
 
-## Deploy (5 minutes, free) — GitHub Pages
-1. Create a new GitHub repository, e.g. `vaultkeep` (public is fine: the repo holds only code, never your data).
-2. Upload every file in this folder (keep the `icons/` folder). The `tests/` folder is optional.
-3. Repository → Settings → Pages → Source: *Deploy from a branch*, Branch `main`, folder `/ (root)` → Save.
-4. Open `https://<your-user>.github.io/vaultkeep/` after a minute.
+App: **https://ngangom01.github.io/Never-Forget/** · First-time setup: **[SETUP.md](SETUP.md)**
 
-HTTPS is required for offline mode and the clipboard; GitHub Pages provides it.
+## How your data is protected
 
-## Install on each device
-- **iPhone/iPad (Safari):** Share → *Add to Home Screen*
-- **Android (Chrome):** menu ⋮ → *Install app*
-- **Mac/Windows/Linux (Chrome or Edge):** install icon in the address bar
+```
+master password ──Argon2id (64 MiB)──┐
+Apple passkey  ──PRF──HKDF───────────┤  each unwraps the same
+Google passkey ──PRF──HKDF───────────┤  random 256-bit Vault Key
+recovery key   ──HKDF────────────────┘
+                                         │
+                       HKDF ┌────────────┴────────────┐ HKDF
+                            ▼                         ▼
+              AES-256-GCM (inner layer)   XChaCha20-Poly1305 (outer layer)
+                            └── your vault, encrypted twice ──┘
+                                         │
+                 this device ◄──► Google Drive app folder ──► Raspberry Pi (versions)
+```
 
-## Moving from LastPass
-1. LastPass → Advanced Options → *Export* → save the CSV.
-2. Vaultkeep → Settings → *Import CSV*.
-3. **Delete the CSV** from Downloads and empty the trash. It is unencrypted.
-
-## Syncing between devices
-Each device keeps its own encrypted copy. To sync:
-1. Device A: Settings → *Export encrypted backup* → save it to Google Drive / iCloud / OneDrive.
-2. Device B: Settings → *Merge from a backup file* → pick it → enter the master password.
-
-Merging keeps the newest version of each item, and deletions carry over. For a brand-new device, use
-*Restore from an encrypted backup* on the start screen instead.
-
-## Security model
-| What | How |
+| Protection | Detail |
 |---|---|
-| Key derivation | PBKDF2-HMAC-SHA256, 600,000 iterations, random 128-bit salt (OWASP recommendation) |
-| Encryption | AES-256-GCM, fresh random 96-bit IV for every save; tampering is detected |
-| Parameter binding | KDF settings are authenticated with the ciphertext, so they can't be downgraded silently |
-| Key handling | Key is a non-extractable WebCrypto key held only in memory while unlocked; cleared on lock |
-| Storage | Only the encrypted blob is stored (browser localStorage); the previous version is kept as a fallback |
-| Network | Strict Content-Security-Policy: the app can't load or send anything to any other site |
-| Rendering | Vault content is inserted as text only (no HTML injection); only http/https links open |
-| Unlock throttling | Increasing delays after 3 wrong master passwords |
-| Dependencies | None. ~1,000 lines of readable code you can audit |
+| Key derivation | Argon2id, 64 MiB memory, 3 passes, random salt (memory-hard, so GPU cracking is slow) |
+| Passkeys | WebAuthn PRF: the passkey itself produces the secret after biometric check; nothing secret is stored outside it |
+| Encryption | Two independent layers with separate keys; a break in one cipher alone reveals nothing |
+| Tamper detection | Both layers and every key slot are authenticated; changed files fail to open |
+| Network | Strict Content-Security-Policy: only the app's own files run, and the only allowed connection is the Google Drive API |
+| Code updates | New versions install only when you tap **Install**, so changed code on the host can't silently swap in |
+| Third-party code | Only two audited crypto libraries, bundled in `vendor/` ([@noble/ciphers](https://github.com/paulmillr/noble-ciphers) 1.3.0, [hash-wasm](https://github.com/Daninet/hash-wasm) 4.13.0). Nothing loads from other sites |
+| Rendering | Vault content is always shown as text; only http/https links open |
 
-**Not protected against:** malware or a malicious browser extension on an unlocked device, someone who knows your
-master password, or a forgotten master password (it cannot be recovered — by design).
+**Not protected against:** malware on an unlocked device, someone who has your master password, or losing your master
+password **and** passkeys **and** recovery key together.
 
-**Your master password is the whole game.** Use 4–5 random words plus a number, e.g. `Lantern-Quiet-Harbor-Orbit-27`.
+## Unlocking on each device
 
-## Run tests
-```
-node tests/crypto.test.mjs
-```
+| Device | Passkey stored in | Requirement |
+|---|---|---|
+| iPhone, iPad, Mac (Safari) | Apple Passwords / iCloud Keychain | iOS / iPadOS 18.4+, macOS 15.4+ |
+| Pixel | Google Password Manager | Chrome |
+| Windows PC | Google Password Manager | Chrome (choose "Google Password Manager" when saving the passkey, not Windows Hello) |
 
-## Roadmap ideas (v2)
-- Automatic sync via a tiny self-hosted endpoint (e.g. Raspberry Pi over Tailscale) or Google Drive app folder
-- Browser extension for autofill
-- Argon2id key derivation
-- Unlock with Face ID / fingerprint (WebAuthn PRF)
-- Password history per item, attachments, sharing with family
+Add one passkey from an Apple device and one from your Pixel or Chrome. The master password always works too.
+
+## Project layout
+
+| Path | What |
+|---|---|
+| `index.html`, `styles.css`, `app.js` | The app |
+| `vault.js` | Vault format v2: key slots, double encryption |
+| `passkey.js` | Passkey (WebAuthn PRF) registration and unlock |
+| `sync.js` | Google Drive sync (OAuth redirect, no Google scripts) |
+| `crypto.js` | Generator, strength meter, TOTP, CSV import/export, merge |
+| `config.js` | Your Google Client ID (public, not secret) |
+| `never_forget_backup/` | Home Assistant add-on for Raspberry Pi backups |
+| `tests/` | Unit tests (`node tests/vault.test.mjs`, `node tests/crypto.test.mjs`) and browser end-to-end test |

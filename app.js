@@ -1,8 +1,14 @@
 import * as C from './crypto.js';
+import * as V from './vault.js';
+import * as P from './passkey.js';
+import * as Sync from './sync.js';
 
-const STORE = 'vaultkeep.vault';
-const STORE_PREV = 'vaultkeep.vault.prev';
-const THROTTLE = 'vaultkeep.throttle';
+const STORE = 'nf.vault';
+const STORE_PREV = 'nf.vault.prev';
+const THROTTLE = 'nf.throttle';
+const PENDING = 'nf.pending';
+const SYNC_ON = 'nf.syncOn';
+const LAST_SYNC = 'nf.lastSync';
 const MIN_MASTER = 12;
 
 const DEFAULT_SETTINGS = {
@@ -14,11 +20,12 @@ const DEFAULT_SETTINGS = {
 };
 
 const S = {
-  key: null, kdf: null, data: null,
+  vk: null, file: null, data: null,
   view: 'list', selectedId: null, editing: null,
   query: '', filter: 'all', reveal: false,
   lastActivity: Date.now(), hiddenAt: 0,
-  timers: { clip: null, totp: null, toast: null },
+  sync: { status: 'idle', error: '' }, recoveryCode: null,
+  timers: { clip: null, totp: null, toast: null, sync: null, syncLoop: null },
 };
 
 const app = document.getElementById('app');
@@ -52,6 +59,8 @@ const ICONS = {
   shield: 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z',
   star: 'M12 2l3 7h7l-5.5 4.5 2 7.5-6.5-4.5-6.5 4.5 2-7.5L2 9h7z',
   link: 'M14 3h7v7M10 14L21 3M21 14v7H3V3h7',
+  key: 'M15 7a4 4 0 1 1-3.9 4.9L3 20v-3l1-1h2v-2h2l1.1-1.1A4 4 0 0 1 15 7zM16 9h.01',
+  sync: 'M21 12a9 9 0 0 1-15.5 6.2M3 12a9 9 0 0 1 15.5-6.2M21 4v5h-5M3 20v-5h5',
 };
 function icon(name) {
   const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
@@ -66,27 +75,107 @@ function icon(name) {
 const iconBtn = (name, label, onClick, cls = '') =>
   h('button', { class: `icon-btn ${cls}`, 'aria-label': label, title: label, type: 'button', onClick }, icon(name));
 
-// ---------- storage ----------
-function loadBlob() {
+// ---------- storage (only the encrypted vault file is ever stored) ----------
+function loadFile() {
   try { const s = localStorage.getItem(STORE); return s ? JSON.parse(s) : null; } catch { return null; }
 }
-function storeBlob(blob) {
+function storeFile(file) {
   const cur = localStorage.getItem(STORE);
   if (cur) localStorage.setItem(STORE_PREV, cur); // keep last good copy
-  localStorage.setItem(STORE, JSON.stringify(blob));
+  localStorage.setItem(STORE, JSON.stringify(file));
+}
+const syncOn = () => Sync.configured() && localStorage.getItem(SYNC_ON) === '1';
+const isPending = () => localStorage.getItem(PENDING) === '1';
+
+async function persist() {
+  S.file = { ...S.file, payload: await V.seal(S.vk, S.data), updatedAt: Date.now() };
+  storeFile(S.file);
 }
 async function save() {
-  const blob = await C.encryptVault(S.key, S.kdf, S.data);
-  storeBlob(blob);
+  await persist();
+  localStorage.setItem(PENDING, '1');
+  scheduleSync();
 }
 function normalizeData(d) {
   const data = d && typeof d === 'object' ? d : {};
-  data.version = 1;
+  data.version = 2;
   data.entries = Array.isArray(data.entries) ? data.entries : [];
   data.settings = { ...DEFAULT_SETTINGS, ...(data.settings || {}) };
   data.settings.gen = { ...DEFAULT_SETTINGS.gen, ...(data.settings.gen || {}) };
   return data;
 }
+function onUnlocked(file, r) {
+  Object.assign(S, { vk: r.vk, file, data: normalizeData(r.data), lastActivity: Date.now() });
+  resetFails();
+  go('list');
+  syncNow();
+}
+
+// ---------- sync ----------
+function scheduleSync() {
+  clearTimeout(S.timers.sync);
+  S.timers.sync = setTimeout(syncNow, 1500);
+}
+function setSync(status, error = '') {
+  S.sync = { status, error };
+  document.querySelectorAll('[data-sync-status]').forEach((el) => el.replaceChildren(syncStatusText()));
+}
+function syncStatusText() {
+  if (!syncOn()) return '';
+  const last = parseInt(localStorage.getItem(LAST_SYNC) || '0', 10);
+  switch (S.sync.status) {
+    case 'syncing': return 'Syncing…';
+    case 'ok': return `Synced ${last ? new Date(last).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}`;
+    case 'auth': return 'Sync paused: tap to reconnect Google';
+    case 'offline': return 'Offline: changes are saved on this device and will sync later';
+    case 'conflict': return 'Google Drive holds a different vault. Open Settings.';
+    default: return isPending() ? 'Changes waiting to sync' : '';
+  }
+}
+
+async function syncNow() {
+  if (!syncOn() || !S.vk) return;
+  if (!Sync.token()) return setSync('auth');
+  if (!navigator.onLine) return setSync('offline');
+  setSync('syncing');
+  try {
+    const remote = await Sync.pull();
+    if (remote) {
+      if (!V.isVaultFile(remote.file) || remote.file.vaultId !== S.file.vaultId) return setSync('conflict');
+      let rdata;
+      try { rdata = await V.open(S.vk, remote.file.payload); } catch { return setSync('conflict'); }
+      const m = C.mergeEntries(S.data.entries, normalizeData(rdata).entries);
+      S.data.entries = m.entries;
+      S.file = { ...S.file, slots: V.mergeSlots(S.file.slots, remote.file.slots) };
+      if (m.added || m.updated) toast(`Synced: ${m.added} new, ${m.updated} updated`);
+    }
+    await persist();
+    await Sync.push(S.file, remote?.id);
+    localStorage.removeItem(PENDING);
+    localStorage.setItem(LAST_SYNC, String(Date.now()));
+    setSync('ok');
+    if (['list', 'detail'].includes(S.view) && !document.querySelector('.modal-back') && !document.activeElement?.matches('input,textarea')) render();
+  } catch (e) {
+    setSync(e instanceof Sync.AuthError ? 'auth' : 'offline', String(e.message || e));
+  }
+}
+window.addEventListener('online', () => syncNow());
+
+// Before unlocking: fetch the newest encrypted file so a new passkey or password change from another device works here.
+async function refreshBeforeUnlock() {
+  if (!syncOn() || !Sync.token() || !navigator.onLine || isPending()) return false;
+  try {
+    const local = loadFile();
+    const remote = await Sync.pull();
+    if (remote && V.isVaultFile(remote.file) && local && remote.file.vaultId === local.vaultId
+      && (remote.file.updatedAt || 0) > (local.updatedAt || 0)) {
+      storeFile(remote.file);
+      return true;
+    }
+  } catch { /* stay offline-capable */ }
+  return false;
+}
+
 const live = () => S.data.entries.filter((e) => !e.deleted);
 const byId = (id) => S.data.entries.find((e) => e.id === id && !e.deleted);
 
@@ -201,7 +290,8 @@ function strengthMeter(pw) {
 function lock(reason) {
   if (S.timers.clip) clearClipboard();
   clearInterval(S.timers.totp);
-  S.key = null; S.kdf = null; S.data = null;
+  S.vk?.fill(0);
+  S.vk = null; S.file = null; S.data = null; S.recoveryCode = null;
   S.view = 'list'; S.selectedId = null; S.editing = null; S.query = ''; S.reveal = false;
   render();
   if (reason) toast(reason);
@@ -209,16 +299,17 @@ function lock(reason) {
 ['pointerdown', 'keydown', 'wheel', 'touchstart'].forEach((ev) =>
   window.addEventListener(ev, () => { S.lastActivity = Date.now(); }, { passive: true }));
 setInterval(() => {
-  if (S.key && Date.now() - S.lastActivity > S.data.settings.autoLockMin * 60000) lock('Locked after inactivity');
+  if (S.vk && S.data && Date.now() - S.lastActivity > S.data.settings.autoLockMin * 60000) lock('Locked after inactivity');
 }, 5000);
+setInterval(() => { if (S.vk && syncOn()) syncNow(); }, 5 * 60000);
 document.addEventListener('visibilitychange', () => {
-  if (!S.key) return;
+  if (!S.vk) return;
   if (document.hidden) {
     S.hiddenAt = Date.now();
     if (S.data.settings.lockOnHide) lock();
   } else if (S.hiddenAt && Date.now() - S.hiddenAt > S.data.settings.autoLockMin * 60000) {
     lock('Locked after inactivity');
-  }
+  } else if (syncOn()) syncNow();
 });
 
 function go(view, extra = {}) {
@@ -231,14 +322,17 @@ function go(view, extra = {}) {
 function render() {
   clearInterval(S.timers.totp);
   app.replaceChildren();
-  const blob = loadBlob();
-  if (!S.key) { app.append(blob ? lockScreen(blob) : setupScreen()); return; }
-  const views = { list: listView, detail: detailView, edit: editView, generator: generatorView, health: healthView, settings: settingsView };
+  const file = loadFile();
+  if (!S.vk) { app.append(file ? lockScreen(file) : setupScreen()); return; }
+  const views = {
+    list: listView, detail: detailView, edit: editView, generator: generatorView, health: healthView,
+    settings: settingsView, recovery: recoveryView,
+  };
   app.append((views[S.view] || listView)());
 }
 
 function brand() {
-  return h('div', { class: 'brand' }, h('div', { class: 'logo' }, icon('shield')), h('h1', {}, 'Vaultkeep'));
+  return h('div', { class: 'brand' }, h('div', { class: 'logo' }, icon('shield')), h('h1', {}, 'Never Forget'));
 }
 
 function setupScreen() {
@@ -256,33 +350,57 @@ function setupScreen() {
     if (pw.value.length < MIN_MASTER) return (err.textContent = `Use at least ${MIN_MASTER} characters. A few random words works well.`);
     if (C.strength(pw.value).score < 2) return (err.textContent = 'That password is too easy to guess. Make it longer or less predictable.');
     if (pw.value !== pw2.value) return (err.textContent = 'The two passwords do not match.');
-    if (!ack.checked) return (err.textContent = 'Please confirm you understand the password cannot be recovered.');
+    if (!ack.checked) return (err.textContent = 'Please confirm you understand the password cannot be recovered without your recovery key.');
     btn.disabled = true; btn.textContent = 'Creating…';
     const data = normalizeData({ entries: [] });
-    const v = await C.createVault(pw.value, data);
+    const v = await V.createVault(pw.value, data);
     pw.value = ''; pw2.value = '';
-    storeBlob(v.blob);
-    Object.assign(S, { key: v.key, kdf: v.kdf, data, lastActivity: Date.now() });
+    storeFile(v.file);
+    Object.assign(S, { vk: v.vk, file: v.file, data, lastActivity: Date.now(), recoveryCode: v.recoveryCode });
     navigator.storage?.persist?.().catch(() => {});
-    go('list');
-    toast('Vault created');
+    go('recovery');
   };
 
   setTimeout(() => pw.focus(), 0);
   return h('main', { class: 'auth' }, brand(),
-    h('p', { class: 'muted center' }, 'Your passwords are encrypted on this device with your master password. Nothing is ever sent to a server.'),
+    h('p', { class: 'muted center' }, 'Your passwords are encrypted twice on this device before they go anywhere. Only you can open them.'),
+    Sync.configured() && h('button', { class: 'btn primary block', type: 'button', onClick: () => Sync.startAuth('restore') },
+      'I already have a vault: get it from Google Drive'),
     h('form', { class: 'card stack', onSubmit },
-      h('h2', {}, 'Create your vault'),
+      h('h2', {}, 'Create a new vault'),
       pw, meterSlot, pw2,
-      h('label', { class: 'check' }, ack, h('span', {}, 'I understand that if I forget my master password, my vault cannot be recovered by anyone.')),
+      h('label', { class: 'check' }, ack, h('span', {}, 'I understand that only my master password, a passkey or my recovery key can open this vault.')),
       err, btn),
-    h('button', { class: 'btn ghost block', type: 'button', onClick: restoreFromBackup }, 'Restore from an encrypted backup'));
+    h('button', { class: 'btn ghost block', type: 'button', onClick: restoreFromBackup }, 'Restore from a backup file'));
 }
 
-function lockScreen(blob) {
+function recoveryView() {
+  const code = S.recoveryCode;
+  const ack = h('input', { type: 'checkbox' });
+  const err = h('p', { class: 'error' });
+  const done = () => {
+    if (!ack.checked) { err.textContent = 'Please confirm you have stored the recovery key.'; return; }
+    S.recoveryCode = null;
+    go('list');
+  };
+  return h('main', { class: 'auth' }, brand(),
+    h('div', { class: 'card stack' },
+      h('h2', {}, 'Your recovery key'),
+      h('p', { class: 'muted small' }, 'If you ever forget your master password and lose your passkeys, this key is the only way back in. Print it or write it down and keep it somewhere safe, offline. It is shown only once.'),
+      h('div', { class: 'gen-out mono center', id: 'recovery-code' }, code),
+      h('div', { class: 'row' },
+        h('button', { class: 'btn ghost grow', type: 'button', onClick: () => copy(code, 'Recovery key') }, 'Copy'),
+        h('button', { class: 'btn ghost grow', type: 'button', onClick: () => window.print() }, 'Print')),
+      h('label', { class: 'check' }, ack, h('span', {}, 'I have stored my recovery key safely.')),
+      err,
+      h('button', { class: 'btn primary block', type: 'button', onClick: done }, 'Continue')));
+}
+
+function lockScreen(file) {
   const pw = h('input', { class: 'input', type: 'password', autocomplete: 'off', placeholder: 'Master password', id: 'unlock' });
   const err = h('p', { class: 'error', 'aria-live': 'polite' });
-  const btn = h('button', { class: 'btn primary block', type: 'submit' }, 'Unlock');
+  const btn = h('button', { class: `btn ${V.passkeySlots(file).length ? 'ghost' : 'primary'} block`, type: 'submit' }, 'Unlock with password');
+  const canPasskey = V.passkeySlots(file).length > 0 && P.passkeysAvailable();
 
   const onSubmit = async (e) => {
     e.preventDefault();
@@ -291,51 +409,92 @@ function lockScreen(blob) {
     if (!pw.value) return;
     btn.disabled = true; btn.textContent = 'Unlocking…'; err.textContent = '';
     try {
-      const r = await C.unlockVault(pw.value, blob);
+      const r = await V.unlockWithPassword(file, pw.value);
       pw.value = '';
-      resetFails();
-      Object.assign(S, { key: r.key, kdf: r.kdf, data: normalizeData(r.data), lastActivity: Date.now() });
-      go('list');
+      onUnlocked(file, r);
     } catch {
       const t2 = recordFail();
       err.textContent = t2.until > Date.now() ? `Wrong password. Locked for ${Math.ceil((t2.until - Date.now()) / 1000)}s.` : 'Wrong master password.';
-      btn.disabled = false; btn.textContent = 'Unlock';
+      btn.disabled = false; btn.textContent = 'Unlock with password';
       pw.select();
     }
+  };
+
+  const passkeyUnlock = async () => {
+    err.textContent = '';
+    try {
+      const { credId, prf } = await P.evaluatePasskeys(V.passkeySlots(file));
+      onUnlocked(file, await V.unlockWithPasskey(file, credId, prf));
+    } catch (e) {
+      err.textContent = e.name === 'NotAllowedError' ? 'Passkey cancelled.'
+        : e.message === 'PRF_UNSUPPORTED' ? 'This browser can\'t unlock with passkeys yet. Use your master password.'
+          : e.message === 'UNKNOWN_PASSKEY' ? 'That passkey was removed from this vault.' : 'Passkey unlock failed. Use your master password.';
+    }
+  };
+
+  const recover = async () => {
+    const r = await modal({ title: 'Unlock with recovery key', text: 'Enter the 32-character key you saved when you created the vault. You can then set a new master password in Settings.', fields: [{ name: 'code', placeholder: 'XXXX-XXXX-XXXX-…' }], ok: 'Unlock' });
+    if (!r) return;
+    try { onUnlocked(file, await V.unlockWithRecovery(file, r.code)); toast('Unlocked. Set a new master password in Settings.'); } catch { toast('That recovery key does not match', 'bad'); }
   };
 
   const erase = async () => {
     const r = await modal({
       title: 'Erase vault from this device?',
-      text: 'This permanently deletes the encrypted vault stored in this browser. Only do this if you have a backup or want to start over. Type ERASE to confirm.',
+      text: 'This deletes the encrypted vault stored in this browser. Copies in Google Drive and backups are not touched. Type ERASE to confirm.',
       fields: [{ name: 'c', placeholder: 'ERASE' }], ok: 'Erase', danger: true,
     });
-    if (r?.c === 'ERASE') { localStorage.removeItem(STORE); localStorage.removeItem(STORE_PREV); resetFails(); render(); toast('Vault erased'); }
+    if (r?.c === 'ERASE') {
+      [STORE, STORE_PREV, PENDING, SYNC_ON, LAST_SYNC].forEach((k) => localStorage.removeItem(k));
+      Sync.clearToken(); resetFails(); render(); toast('Vault erased from this device');
+    }
   };
 
-  setTimeout(() => pw.focus(), 0);
+  if (!canPasskey) setTimeout(() => pw.focus(), 0);
   return h('main', { class: 'auth' }, brand(),
-    h('form', { class: 'card stack', onSubmit },
-      h('h2', {}, 'Unlock your vault'), pw, err, btn),
+    canPasskey && h('button', { class: 'btn primary block big', type: 'button', onClick: passkeyUnlock }, icon('key'), ' Unlock with passkey'),
+    h('form', { class: 'card stack', onSubmit }, pw, err, btn),
     h('div', { class: 'row center wrap' },
+      h('button', { class: 'btn ghost', type: 'button', onClick: recover }, 'Use recovery key'),
       h('button', { class: 'btn ghost', type: 'button', onClick: restoreFromBackup }, 'Restore backup'),
-      h('button', { class: 'btn ghost danger-text', type: 'button', onClick: erase }, 'Erase vault')));
+      h('button', { class: 'btn ghost danger-text', type: 'button', onClick: erase }, 'Erase')),
+    syncOn() && h('p', { class: 'muted small center', 'data-sync-status': '' }, syncStatusText()));
+}
+
+// Accepts a Never Forget v2 file, or a v1 (Vaultkeep MVP) backup which is upgraded.
+async function readBackupFile() {
+  const f = await pickFile('.json,.vault,.nf,application/json');
+  if (!f) return null;
+  try {
+    const obj = JSON.parse(f.text);
+    if (V.isVaultFile(obj) || C.isVaultBlob(obj)) return { name: f.name, obj };
+  } catch { /* fall through */ }
+  toast('That file is not a Never Forget backup', 'bad');
+  return null;
 }
 
 async function restoreFromBackup() {
-  const f = await pickFile('.vault,.json,application/json');
-  if (!f) return;
-  let blob;
-  try { blob = JSON.parse(f.text); } catch { return toast('That file is not a Vaultkeep backup', 'bad'); }
-  if (!C.isVaultBlob(blob)) return toast('That file is not a Vaultkeep backup', 'bad');
-  const r = await modal({ title: 'Restore backup', text: `Enter the master password that was used for "${f.name}". It will replace any vault on this device.`, fields: [{ name: 'pw', type: 'password', placeholder: 'Backup master password' }], ok: 'Restore', danger: !!loadBlob() });
+  const b = await readBackupFile();
+  if (!b) return;
+  if (loadFile()) {
+    const ok = await modal({ title: 'Replace the vault on this device?', text: 'The vault currently stored in this browser will be replaced by the backup.', ok: 'Replace', danger: true });
+    if (!ok) return;
+  }
+  if (V.isVaultFile(b.obj)) {
+    storeFile(b.obj);
+    localStorage.removeItem(PENDING);
+    lock('Backup restored. Unlock it with its master password, passkey or recovery key.');
+    return;
+  }
+  const r = await modal({ title: 'Upgrade older backup', text: 'Enter the master password of this backup. It will be upgraded to the new double-encrypted format.', fields: [{ name: 'pw', type: 'password', placeholder: 'Master password' }], ok: 'Restore' });
   if (!r) return;
   try {
-    const u = await C.unlockVault(r.pw, blob);
-    storeBlob(blob);
-    Object.assign(S, { key: u.key, kdf: u.kdf, data: normalizeData(u.data), lastActivity: Date.now() });
-    go('list');
-    toast('Backup restored');
+    const old = await C.unlockVault(r.pw, b.obj);
+    const data = normalizeData(old.data);
+    const v = await V.createVault(r.pw, data);
+    storeFile(v.file);
+    Object.assign(S, { vk: v.vk, file: v.file, data, lastActivity: Date.now(), recoveryCode: v.recoveryCode });
+    go('recovery');
   } catch { toast('Wrong password for that backup', 'bad'); }
 }
 
@@ -403,19 +562,21 @@ function listView() {
 
   const hc = healthCounts();
   const st = S.data.settings;
-  const needBackup = entries.length > 0 && Date.now() - (st.lastBackupAt || 0) > 30 * 86400000;
+  const pkCount = V.passkeySlots(S.file).length;
   drawChips(); drawList();
 
   return h('div', { class: 'screen' },
-    topbar('Vaultkeep', { actions: [
+    topbar('Never Forget', { actions: [
       iconBtn('dice', 'Password generator', () => go('generator')),
       iconBtn('gear', 'Settings', () => go('settings')),
       iconBtn('lock', 'Lock now', () => lock()),
     ] }),
     h('div', { class: 'content' },
       search, chipsEl,
-      needBackup && h('button', { class: 'banner warn', type: 'button', onClick: () => go('settings') },
-        st.lastBackupAt ? 'Your last backup is over 30 days old. Tap to export a fresh one.' : 'Your vault only lives on this device. Tap to export an encrypted backup.'),
+      syncOn() && h('button', { class: 'sync-line', type: 'button', 'data-sync-status': '', onClick: () => (S.sync.status === 'auth' ? Sync.startAuth('sync') : go('settings')) }, syncStatusText()),
+      !pkCount && P.passkeysAvailable() && entries.length > 0 && h('button', { class: 'banner', type: 'button', onClick: () => go('settings') }, 'Unlock faster with Face ID or fingerprint: add a passkey.'),
+      Sync.configured() && !syncOn() && entries.length > 0 && h('button', { class: 'banner warn', type: 'button', onClick: () => go('settings') }, 'This vault only lives on this device. Turn on sync to keep it on all your devices.'),
+      !Sync.configured() && entries.length > 0 && Date.now() - (st.lastBackupAt || 0) > 30 * 86400000 && h('button', { class: 'banner warn', type: 'button', onClick: () => go('settings') }, 'Download an encrypted backup of your vault.'),
       (hc.weak.length || hc.reused.length) ? h('button', { class: 'banner', type: 'button', onClick: () => go('health') },
         `Security check: ${hc.weak.length} weak, ${hc.reused.length} reused passwords`) : null,
       listEl),
@@ -625,40 +786,112 @@ function healthView() {
 
 function settingsView() {
   const st = S.data.settings;
-  const persist = async () => { await save(); toast('Settings saved'); };
+  const persistSettings = async () => { await save(); toast('Settings saved'); };
   const select = (key, options) => {
     const el = h('select', { class: 'input' }, options.map(([v, l]) => h('option', { value: v, selected: st[key] === v }, l)));
-    el.addEventListener('change', () => { st[key] = +el.value; persist(); });
+    el.addEventListener('change', () => { st[key] = +el.value; persistSettings(); });
     return el;
   };
   const lockHide = h('input', { type: 'checkbox', checked: st.lockOnHide });
-  lockHide.addEventListener('change', () => { st.lockOnHide = lockHide.checked; persist(); });
+  lockHide.addEventListener('change', () => { st.lockOnHide = lockHide.checked; persistSettings(); });
 
-  const exportBackup = async () => {
+  // --- passkeys ---
+  const pks = V.passkeySlots(S.file);
+  const addPasskey = async () => {
+    if (!P.passkeysAvailable()) return toast('Passkeys are not available in this browser', 'bad');
+    try {
+      const label = P.defaultPasskeyLabel();
+      const r = await P.registerPasskey(label);
+      S.file = V.upsertSlot(S.file, await V.makePasskeySlot(S.vk, { ...r, label }));
+      await save();
+      toast('Passkey added');
+      render();
+    } catch (e) {
+      if (e.name === 'NotAllowedError') return toast('Passkey setup cancelled');
+      if (e.message === 'PRF_UNSUPPORTED') {
+        return modal({ title: 'Passkey unlock not supported here', text: 'This device or browser can\'t derive encryption keys from passkeys. It works on iPhone/iPad with iOS 18.4+, Mac with macOS 15.4+ (Safari or Chrome), Android with Google Password Manager, and Chrome on Windows with Google Password Manager. If a passkey was just created, you can delete it in your password app.', ok: 'OK', cancel: null });
+      }
+      toast(`Could not add passkey: ${e.message || e.name}`, 'bad');
+    }
+  };
+  const removePasskey = async (s) => {
+    const ok = await modal({ title: 'Remove this passkey?', text: `"${s.params.label}" will no longer unlock the vault. You can also delete it from your password app afterwards.`, ok: 'Remove', danger: true });
+    if (!ok) return;
+    S.file = V.removeSlot(S.file, s.id);
     await save();
-    download(`vaultkeep-backup-${today()}.vault`, JSON.stringify(loadBlob()), 'application/json');
+    render();
+  };
+
+  // --- recovery & master password ---
+  const newRecovery = async () => {
+    const ok = await modal({ title: 'Create a new recovery key?', text: 'Your old recovery key will stop working on all devices after the next sync.', ok: 'Create new key' });
+    if (!ok) return;
+    const code = V.newRecoveryCode();
+    S.file = V.upsertSlot(S.file, await V.makeRecoverySlot(S.vk, code));
+    await save();
+    go('recovery', { recoveryCode: code });
+  };
+  const changeMaster = async () => {
+    const r = await modal({
+      title: 'Change master password',
+      fields: [
+        { name: 'cur', type: 'password', label: 'Current master password (leave empty if you unlocked with your recovery key)' },
+        { name: 'n1', type: 'password', label: `New master password (min ${MIN_MASTER} characters)` },
+        { name: 'n2', type: 'password', label: 'Repeat new master password' },
+      ], ok: 'Change',
+    });
+    if (!r) return;
+    if (r.cur) { try { await V.unlockWithPassword(S.file, r.cur); } catch { return toast('Current password is wrong', 'bad'); } }
+    else {
+      const rc = await modal({ title: 'Confirm with recovery key', fields: [{ name: 'code', placeholder: 'Recovery key' }], ok: 'Confirm' });
+      try { await V.unlockWithRecovery(S.file, rc?.code || ''); } catch { return toast('Recovery key is wrong', 'bad'); }
+    }
+    if (r.n1.length < MIN_MASTER || C.strength(r.n1).score < 2) return toast('New password is too short or weak', 'bad');
+    if (r.n1 !== r.n2) return toast('New passwords do not match', 'bad');
+    S.file = V.upsertSlot(S.file, await V.makePasswordSlot(S.vk, r.n1));
+    await save();
+    toast('Master password changed on all devices after sync');
+  };
+
+  // --- sync ---
+  const enableSync = () => { localStorage.setItem(SYNC_ON, '1'); localStorage.setItem(PENDING, '1'); if (Sync.token()) { syncNow(); render(); } else Sync.startAuth('sync'); };
+  const disableSync = async () => {
+    const ok = await modal({ title: 'Turn off sync on this device?', text: 'Your vault stays on this device. The copy in Google Drive is not deleted.', ok: 'Turn off' });
+    if (!ok) return;
+    localStorage.removeItem(SYNC_ON); Sync.clearToken(); setSync('idle'); render();
+  };
+  const resolveConflict = async () => {
+    const r = await modal({ title: 'Different vault in Google Drive', text: 'Type REPLACE to overwrite the Google Drive vault with the one on this device. Make sure the other vault has nothing you need (you can restore it on another device first).', fields: [{ name: 'c', placeholder: 'REPLACE' }], ok: 'Replace cloud vault', danger: true });
+    if (r?.c !== 'REPLACE') return;
+    try { const remote = await Sync.pull(); await Sync.push(S.file, remote?.id); localStorage.removeItem(PENDING); setSync('ok'); toast('Cloud vault replaced'); render(); } catch (e) { toast(`Failed: ${e.message}`, 'bad'); }
+  };
+
+  // --- backups ---
+  const exportBackup = async () => {
     st.lastBackupAt = Date.now();
     await save();
+    download(`never-forget-backup-${today()}.json`, JSON.stringify(S.file), 'application/json');
     toast('Encrypted backup downloaded');
   };
-
   const mergeBackup = async () => {
-    const f = await pickFile('.vault,.json,application/json');
-    if (!f) return;
-    let blob; try { blob = JSON.parse(f.text); } catch { return toast('Not a Vaultkeep backup', 'bad'); }
-    if (!C.isVaultBlob(blob)) return toast('Not a Vaultkeep backup', 'bad');
-    const r = await modal({ title: 'Merge backup', text: 'Enter the master password used by that backup. Newer changes win; nothing is lost.', fields: [{ name: 'pw', type: 'password', placeholder: 'Backup master password' }], ok: 'Merge' });
-    if (!r) return;
+    const b = await readBackupFile();
+    if (!b) return;
+    let incoming;
     try {
-      const u = await C.unlockVault(r.pw, blob);
-      const m = C.mergeEntries(S.data.entries, normalizeData(u.data).entries);
-      S.data.entries = m.entries;
-      await save();
-      toast(`Merged: ${m.added} added, ${m.updated} updated`);
-      render();
-    } catch { toast('Wrong password for that backup', 'bad'); }
+      if (V.isVaultFile(b.obj) && b.obj.vaultId === S.file.vaultId) {
+        incoming = await V.open(S.vk, b.obj.payload);
+      } else {
+        const r = await modal({ title: 'Merge backup', text: 'Enter the master password used by that backup.', fields: [{ name: 'pw', type: 'password', placeholder: 'Backup master password' }], ok: 'Merge' });
+        if (!r) return;
+        incoming = V.isVaultFile(b.obj) ? (await V.unlockWithPassword(b.obj, r.pw)).data : (await C.unlockVault(r.pw, b.obj)).data;
+      }
+    } catch { return toast('Wrong password for that backup', 'bad'); }
+    const m = C.mergeEntries(S.data.entries, normalizeData(incoming).entries);
+    S.data.entries = m.entries;
+    await save();
+    toast(`Merged: ${m.added} added, ${m.updated} updated`);
+    render();
   };
-
   const importCsv = async () => {
     const f = await pickFile('.csv,text/csv');
     if (!f) return;
@@ -676,69 +909,123 @@ function settingsView() {
     });
     render();
   };
-
   const exportCsv = async () => {
     const r = await modal({
       title: 'Export unencrypted CSV?',
-      text: 'The file will contain every password in plain text. Anyone who gets it can read them. Re-enter your master password to continue.',
+      text: 'The file will contain every password in plain text. Re-enter your master password to continue.',
       fields: [{ name: 'pw', type: 'password', placeholder: 'Master password' }], ok: 'Export', danger: true,
     });
     if (!r) return;
-    try { await C.unlockVault(r.pw, loadBlob()); } catch { return toast('Wrong master password', 'bad'); }
-    download(`vaultkeep-export-${today()}.csv`, C.entriesToCsv(live()), 'text/csv');
+    try { await V.unlockWithPassword(S.file, r.pw); } catch { return toast('Wrong master password', 'bad'); }
+    download(`never-forget-export-${today()}.csv`, C.entriesToCsv(live()), 'text/csv');
   };
-
-  const changeMaster = async () => {
-    const r = await modal({
-      title: 'Change master password',
-      fields: [
-        { name: 'cur', type: 'password', label: 'Current master password' },
-        { name: 'n1', type: 'password', label: `New master password (min ${MIN_MASTER} characters)` },
-        { name: 'n2', type: 'password', label: 'Repeat new master password' },
-      ], ok: 'Change',
-    });
-    if (!r) return;
-    try { await C.unlockVault(r.cur, loadBlob()); } catch { return toast('Current password is wrong', 'bad'); }
-    if (r.n1.length < MIN_MASTER || C.strength(r.n1).score < 2) return toast('New password is too short or weak', 'bad');
-    if (r.n1 !== r.n2) return toast('New passwords do not match', 'bad');
-    const v = await C.createVault(r.n1, S.data);
-    storeBlob(v.blob);
-    S.key = v.key; S.kdf = v.kdf;
-    await modal({ title: 'Master password changed', text: 'Older backups still open with your old password. Export a new backup now so your copies match.', ok: 'OK', cancel: null });
-  };
-
   const eraseAll = async () => {
-    const r = await modal({ title: 'Erase vault from this device?', text: 'Type ERASE to permanently delete the vault in this browser. Backups you exported are not affected.', fields: [{ name: 'c', placeholder: 'ERASE' }], ok: 'Erase', danger: true });
+    const r = await modal({ title: 'Erase vault from this device?', text: 'Type ERASE to delete the vault in this browser. Google Drive and backup copies are not affected.', fields: [{ name: 'c', placeholder: 'ERASE' }], ok: 'Erase', danger: true });
     if (r?.c !== 'ERASE') return;
-    localStorage.removeItem(STORE); localStorage.removeItem(STORE_PREV);
-    lock('Vault erased');
+    [STORE, STORE_PREV, PENDING, SYNC_ON, LAST_SYNC].forEach((k) => localStorage.removeItem(k));
+    Sync.clearToken();
+    lock('Vault erased from this device');
   };
 
   const n = live().length;
+  const pw = S.file.slots.find((s) => s.id === 'password' && !s.removed);
   return h('div', { class: 'screen' },
     topbar('Settings', { backTo: 'list' }),
     h('div', { class: 'content stack' },
+      h('div', { class: 'card stack' }, h('h2', {}, 'Passkeys'),
+        h('p', { class: 'muted small' }, 'Unlock with Face ID, Touch ID or your fingerprint. Add one passkey from an Apple device (syncs to your iPhone, iPad and Mac) and one from Chrome or your Pixel (syncs through Google to your Pixel and PC).'),
+        pks.length ? h('div', { class: 'list' }, pks.map((s) => h('div', { class: 'item' },
+          h('div', { class: 'item-main static' }, h('div', { class: 'avatar key' }, icon('key')),
+            h('div', { class: 'item-text' }, h('strong', {}, s.params.label), h('small', {}, `Added ${fmtDate(s.params.created)}`))),
+          h('button', { class: 'btn ghost danger-text', type: 'button', onClick: () => removePasskey(s) }, 'Remove')))) : h('p', { class: 'small' }, 'No passkeys yet.'),
+        h('button', { class: 'btn primary block', type: 'button', onClick: addPasskey }, 'Add a passkey on this device')),
+      h('div', { class: 'card stack' }, h('h2', {}, 'Sync across devices'),
+        !Sync.configured() ? h('p', { class: 'muted small' }, 'Sync is not set up yet: add your Google Client ID to config.js (see SETUP.md).')
+          : syncOn() ? [
+            h('p', { class: 'small', 'data-sync-status': '' }, syncStatusText() || 'On'),
+            h('p', { class: 'muted small' }, 'Your double-encrypted vault syncs through a hidden app folder in your Google Drive. Google can\'t read it.'),
+            S.sync.status === 'auth' && h('button', { class: 'btn primary block', type: 'button', onClick: () => Sync.startAuth('sync') }, 'Reconnect Google'),
+            S.sync.status === 'conflict' && h('button', { class: 'btn ghost block danger-text', type: 'button', onClick: resolveConflict }, 'Replace the vault in Google Drive'),
+            h('button', { class: 'btn ghost block', type: 'button', onClick: syncNow }, 'Sync now'),
+            h('button', { class: 'btn ghost block', type: 'button', onClick: disableSync }, 'Turn off sync on this device'),
+          ] : [
+            h('p', { class: 'muted small' }, 'Keep this vault up to date on your iPhone, iPad, Pixel, Mac and PC automatically. It is double-encrypted before upload.'),
+            h('button', { class: 'btn primary block', type: 'button', onClick: enableSync }, 'Turn on Google Drive sync'),
+          ]),
+      h('div', { class: 'card stack' }, h('h2', {}, 'Raspberry Pi backup'),
+        h('p', { class: 'muted small' }, 'The Never Forget Backup add-on in Home Assistant copies the encrypted vault from Google Drive every hour and keeps 30 days of versions. Every device also keeps its own encrypted copy, so nothing is lost when the Pi is off.'),
+        Sync.configured() && h('button', { class: 'btn ghost block', type: 'button', onClick: () => Sync.startAuth('pi') }, 'Get a connection code for the Pi')),
       h('div', { class: 'card stack' }, h('h2', {}, 'Security'),
         h('label', { class: 'field' }, h('span', {}, 'Auto-lock after inactivity'), select('autoLockMin', [[1, '1 minute'], [5, '5 minutes'], [15, '15 minutes'], [30, '30 minutes'], [60, '1 hour']])),
         h('label', { class: 'field' }, h('span', {}, 'Clear clipboard after copying'), select('clipClearSec', [[15, '15 seconds'], [30, '30 seconds'], [60, '1 minute'], [0, 'Never']])),
         h('label', { class: 'check' }, lockHide, h('span', {}, 'Lock immediately when I switch apps')),
         h('button', { class: 'btn ghost block', type: 'button', onClick: changeMaster }, 'Change master password'),
+        h('button', { class: 'btn ghost block', type: 'button', onClick: newRecovery }, 'Create a new recovery key'),
         h('button', { class: 'btn ghost block', type: 'button', onClick: () => go('health') }, 'Run security check')),
-      h('div', { class: 'card stack' }, h('h2', {}, 'Backup & sync between devices'),
-        h('p', { class: 'muted small' }, `Last backup: ${fmtDate(st.lastBackupAt)}. Backups stay encrypted with your master password, so it is safe to keep them in Google Drive, iCloud or OneDrive. To sync, export here and use "Merge" on your other device.`),
-        h('button', { class: 'btn primary block', type: 'button', onClick: exportBackup }, 'Export encrypted backup'),
-        h('button', { class: 'btn ghost block', type: 'button', onClick: mergeBackup }, 'Merge from a backup file')),
-      h('div', { class: 'card stack' }, h('h2', {}, 'Import & export'),
-        h('p', { class: 'muted small' }, 'Import a CSV from LastPass (Advanced Options → Export), Bitwarden, Chrome, Edge or Firefox.'),
-        h('button', { class: 'btn ghost block', type: 'button', onClick: importCsv }, 'Import CSV'),
+      h('div', { class: 'card stack' }, h('h2', {}, 'Backups, import & export'),
+        h('p', { class: 'muted small' }, `Last manual backup: ${fmtDate(st.lastBackupAt)}. Backup files stay double-encrypted.`),
+        h('button', { class: 'btn ghost block', type: 'button', onClick: exportBackup }, 'Download encrypted backup'),
+        h('button', { class: 'btn ghost block', type: 'button', onClick: mergeBackup }, 'Merge from a backup file'),
+        h('button', { class: 'btn ghost block', type: 'button', onClick: importCsv }, 'Import CSV (LastPass, Bitwarden, Chrome, Firefox)'),
         h('button', { class: 'btn ghost block danger-text', type: 'button', onClick: exportCsv }, 'Export unencrypted CSV')),
       h('div', { class: 'card stack' }, h('h2', {}, 'About'),
-        h('p', { class: 'muted small' }, `${n} items · AES-256-GCM · PBKDF2-SHA256 with ${S.kdf.iterations.toLocaleString()} iterations · stored only on this device`),
+        h('p', { class: 'muted small' }, `${n} items · AES-256-GCM inside XChaCha20-Poly1305 · Argon2id (${Math.round((pw?.params.m || 0) / 1024)} MiB) · ${pks.length} passkey${pks.length === 1 ? '' : 's'}`),
         h('button', { class: 'btn ghost block danger-text', type: 'button', onClick: eraseAll }, 'Erase vault from this device'))));
 }
 
-// ---------- boot ----------
-render();
-if ('serviceWorker' in navigator && location.protocol === 'https:') {
-  navigator.serviceWorker.register('./sw.js').catch(() => {});
+// ---------- updates: new code only installs when you tap ----------
+function showUpdateBanner(reg) {
+  if (document.querySelector('.update-bar')) return;
+  const bar = h('div', { class: 'update-bar', role: 'status' },
+    h('span', {}, 'A new version of Never Forget is available.'),
+    h('button', { class: 'btn primary', type: 'button', onClick: () => reg.waiting?.postMessage('SKIP_WAITING') }, 'Install'));
+  document.body.append(bar);
 }
+async function setupServiceWorker() {
+  if (!('serviceWorker' in navigator) || location.protocol !== 'https:') return;
+  try {
+    const reg = await navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' });
+    let reloading = false;
+    navigator.serviceWorker.addEventListener('controllerchange', () => { if (!reloading) { reloading = true; location.reload(); } });
+    const check = () => { if (reg.waiting && navigator.serviceWorker.controller) showUpdateBanner(reg); };
+    reg.addEventListener('updatefound', () => reg.installing?.addEventListener('statechange', check));
+    check();
+    reg.update().catch(() => {});
+  } catch { /* offline mode unavailable */ }
+}
+
+// ---------- boot ----------
+async function boot() {
+  const ret = Sync.handleRedirect();
+  if (ret?.purpose === 'pi' && ret.code) {
+    render();
+    const code = ret.code;
+    await modal({
+      title: 'Raspberry Pi connection code',
+      text: `In Home Assistant open Settings → Add-ons → Never Forget Backup → Configuration, paste this into "auth_code", save and restart the add-on within 10 minutes:\n\n${code}`,
+      ok: 'Copy code', cancel: 'Close',
+    }).then((ok) => ok && copy(code, 'Code'));
+    return;
+  }
+  if (ret?.purpose === 'restore') {
+    if (ret.ok) {
+      localStorage.setItem(SYNC_ON, '1');
+      try {
+        const remote = await Sync.pull();
+        if (remote && V.isVaultFile(remote.file)) { storeFile(remote.file); toast('Vault downloaded from Google Drive'); }
+        else toast('No vault found in your Google Drive yet', 'bad');
+      } catch { toast('Could not reach Google Drive', 'bad'); }
+    } else toast('Google sign-in was cancelled', 'bad');
+  } else if (ret?.purpose === 'sync') {
+    if (ret.ok) localStorage.setItem(SYNC_ON, '1');
+    else S.sync = { status: 'auth', error: ret.error };
+  } else if (!ret && syncOn() && loadFile() && !Sync.token() && navigator.onLine) {
+    Sync.startAuth('sync', { silent: true }); // returns here within a second if you're still signed in to Google
+    return;
+  }
+  render();
+  if (await refreshBeforeUnlock()) render();
+}
+
+boot();
+setupServiceWorker();

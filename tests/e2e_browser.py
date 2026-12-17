@@ -1,0 +1,180 @@
+import sys, json, subprocess, time, os, re
+from urllib.parse import urlparse, parse_qs
+from playwright.sync_api import sync_playwright
+
+root, shots = sys.argv[1], sys.argv[2]
+os.makedirs(shots, exist_ok=True)
+srv = subprocess.Popen([sys.executable, '-m', 'http.server', '8765', '-d', root], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+time.sleep(1)
+BASE = 'http://localhost:8765/'
+DRIVE = {'file': None}
+errors = []
+MP = 'Tangerine-Orbit-Velvet-42'
+CORS = {'access-control-allow-origin': '*', 'access-control-allow-headers': 'authorization,content-type', 'access-control-allow-methods': 'GET,POST,PATCH,OPTIONS'}
+
+def google(route):
+    req = route.request
+    u = urlparse(req.url)
+    if req.method == 'OPTIONS':
+        return route.fulfill(status=204, headers=CORS)
+    if u.netloc == 'accounts.google.com':
+        q = parse_qs(u.query)
+        state = q['state'][0]
+        if q['response_type'][0] == 'code':
+            loc = f'{BASE}?code=4/PI-TEST-CODE&state={state}'
+        else:
+            loc = f'{BASE}#access_token=tok123&expires_in=3600&token_type=Bearer&state={state}'
+        return route.fulfill(status=302, headers={'location': loc})
+    assert req.headers.get('authorization') == 'Bearer tok123', req.headers
+    if u.path == '/drive/v3/files':
+        files = [{'id': 'f1', 'modifiedTime': 'x'}] if DRIVE['file'] else []
+        return route.fulfill(status=200, headers=CORS, content_type='application/json', body=json.dumps({'files': files}))
+    if u.path == '/drive/v3/files/f1':
+        return route.fulfill(status=200, headers=CORS, content_type='application/json', body=DRIVE['file'])
+    if u.path == '/upload/drive/v3/files' and req.method == 'POST':
+        body = req.post_data
+        parts = body.split('\r\n\r\n')
+        DRIVE['file'] = parts[2].rsplit('\r\n--', 1)[0]
+        return route.fulfill(status=200, headers=CORS, content_type='application/json', body='{"id":"f1"}')
+    if u.path == '/upload/drive/v3/files/f1' and req.method == 'PATCH':
+        DRIVE['file'] = req.post_data
+        return route.fulfill(status=200, headers=CORS, content_type='application/json', body='{"id":"f1"}')
+    raise Exception('unexpected ' + req.method + ' ' + req.url)
+
+def device(browser, name, passkey=True, w=390, hgt=844):
+    ctx = browser.new_context(viewport={'width': w, 'height': hgt}, device_scale_factor=2)
+    ctx.grant_permissions(['clipboard-read', 'clipboard-write'])
+    ctx.route(re.compile(r'https://(www\.googleapis\.com|accounts\.google\.com)/.*'), google)
+    ctx.route('**/config.js', lambda r: r.fulfill(status=200, content_type='text/javascript', body="export const GOOGLE_CLIENT_ID = 'test-client.apps.googleusercontent.com';\nexport const APP_URL = 'http://localhost:8765/';\n"))
+    pg = ctx.new_page()
+    pg.on('pageerror', lambda e: errors.append(f'{name}: {e}'))
+    pg.on('console', lambda m: m.type == 'error' and 'Failed to load resource' not in m.text and errors.append(f'{name}: {m.text}'))
+    if passkey:
+        cdp = ctx.new_cdp_session(pg)
+        cdp.send('WebAuthn.enable')
+        cdp.send('WebAuthn.addVirtualAuthenticator', {'options': {
+            'protocol': 'ctap2', 'ctap2Version': 'ctap2_1', 'transport': 'internal', 'hasResidentKey': True,
+            'hasUserVerification': True, 'isUserVerified': True, 'hasPrf': True, 'automaticPresenceSimulation': True}})
+    return pg
+
+def unlock_pw(pg, pw=MP):
+    pg.fill('#unlock', pw); pg.click('button:text-is("Unlock with password")')
+
+def back(pg): pg.click('[aria-label="Back"]')
+
+try:
+    with sync_playwright() as p:
+        b = p.chromium.launch(executable_path='/usr/bin/google-chrome', args=['--no-sandbox'])
+        A = device(b, 'A')
+        A.goto(BASE)
+        A.screenshot(path=f'{shots}/v2-1-setup.png')
+        A.fill('#m1', MP); A.fill('#m2', MP); A.check('#ack'); A.click('text=Create vault')
+        A.wait_for_selector('#recovery-code')
+        code = A.inner_text('#recovery-code').strip()
+        assert re.fullmatch(r'([A-Z2-7]{4}-){7}[A-Z2-7]{4}', code), code
+        A.screenshot(path=f'{shots}/v2-2-recovery.png')
+        A.click('button:text-is("Continue")'); assert 'Please confirm' in A.inner_text('.error')
+        A.check('.check input'); A.click('button:text-is("Continue")')
+        A.wait_for_selector('text=Your vault is empty.')
+
+        # add a login
+        A.click('.fab'); A.click('text=Login (website or app)')
+        A.fill('#f-name', 'GitHub'); A.fill('#f-username', 'me@example.com'); A.fill('#f-password', 'SuperSecret-Unique-99!')
+        A.click('button:has-text("Save")'); A.wait_for_selector('text=Last edited'); back(A)
+
+        # add passkey
+        A.click('[aria-label="Settings"]'); A.click('text=Add a passkey on this device')
+        A.wait_for_selector('.toast:text-is("Passkey added")')
+        assert A.locator('.item small:has-text("Added")').count() == 1
+
+        # turn on sync -> OAuth redirect -> back on lock screen
+        A.click('text=Turn on Google Drive sync')
+        A.wait_for_selector('text=Unlock with passkey')
+        A.screenshot(path=f'{shots}/v2-3-lock.png')
+        A.click('text=Unlock with passkey')
+        A.wait_for_selector('text=GitHub')
+        A.wait_for_function('() => /Synced/.test(document.body.innerText)')
+        assert DRIVE['file'] and 'GitHub' not in DRIVE['file'] and 'example.com' not in DRIVE['file']
+        cloud = json.loads(DRIVE['file'])
+        assert cloud['format'] == 'neverforget-v2' and cloud['payload']['alg'] == 'aes-256-gcm+xchacha20-poly1305'
+        assert any(s['type'] == 'passkey' for s in cloud['slots'])
+        A.screenshot(path=f'{shots}/v2-4-list.png')
+
+        # device B: get vault from Google Drive, unlock with password, add entry
+        B = device(b, 'B', passkey=False, w=1280, hgt=800)
+        B.goto(BASE)
+        B.click('text=I already have a vault: get it from Google Drive')
+        B.wait_for_selector('#unlock')
+        unlock_pw(B); B.wait_for_selector('text=GitHub')
+        B.click('.fab'); B.click('text=Login (website or app)')
+        B.fill('#f-name', 'Netflix'); B.fill('#f-password', 'Zq9!kLm2#vX8-unique'); B.click('button:has-text("Save")')
+        B.wait_for_selector('text=Last edited')
+        B.wait_for_function('() => /Synced/.test(document.body.innerText) || true')
+        time.sleep(3)
+        assert 'Netflix' not in DRIVE['file']
+
+        # A picks it up on next sync
+        A.click('[aria-label="Lock now"]'); A.click('text=Unlock with passkey')
+        A.wait_for_selector('text=Netflix')
+
+        # delete on A propagates to B
+        A.click('text=GitHub'); A.click('button:text-is("Delete")'); A.click('.modal button[type=submit]')
+        A.wait_for_selector('.toast:text-is("Deleted")'); time.sleep(3)
+        B.click('[aria-label="Lock now"]'); unlock_pw(B); B.wait_for_selector('text=Netflix')
+        B.wait_for_timeout(2500)
+        assert B.locator('.item:has-text("GitHub")').count() == 0
+
+        # change master password on B, A sees new password after sync
+        B.click('[aria-label="Settings"]'); B.click('text=Change master password')
+        ins = B.locator('.modal input'); NEW = 'Quiet-Harbor-Lantern-2027!'
+        ins.nth(0).fill(MP); ins.nth(1).fill(NEW); ins.nth(2).fill(NEW); B.click('.modal button[type=submit]')
+        B.wait_for_selector('text=Master password changed'); time.sleep(3)
+        B.screenshot(path=f'{shots}/v2-5-settings-desktop.png', full_page=True)
+        A.click('[aria-label="Lock now"]')
+        A.reload(); A.wait_for_selector('#unlock'); time.sleep(1.5)
+        unlock_pw(A, MP); A.wait_for_selector('text=Wrong master password.')
+        unlock_pw(A, NEW); A.wait_for_selector('text=Netflix')
+
+        # recovery key still works (on B)
+        B.click('[aria-label="Back"]'); B.click('[aria-label="Lock now"]')
+        B.click('text=Use recovery key'); B.fill('.modal input', code.lower()); B.click('.modal button[type=submit]')
+        B.wait_for_selector('text=Netflix')
+
+        # Pi code flow
+        A.click('[aria-label="Settings"]'); A.click('text=Get a connection code for the Pi')
+        A.wait_for_selector('text=4/PI-TEST-CODE')
+        A.screenshot(path=f'{shots}/v2-6-pi.png')
+
+        # backup file round trip on a third device (offline, no sync)
+        A.click('.modal button:text-is("Close")')
+        A.click('text=Unlock with password') if A.locator('#unlock').count() else None
+        if A.locator('#unlock').count():
+            unlock_pw(A, NEW); A.wait_for_selector('text=Netflix'); A.click('[aria-label="Settings"]')
+        with A.expect_download() as dl:
+            A.click('text=Download encrypted backup')
+        bk = os.path.join(shots, 'v2-backup.json'); dl.value.save_as(bk)
+        assert 'Netflix' not in open(bk).read()
+        Cc = device(b, 'C', passkey=False)
+        Cc.goto(BASE)
+        with Cc.expect_file_chooser() as fc:
+            Cc.click('text=Restore from a backup file')
+        fc.value.set_files(bk)
+        Cc.wait_for_selector('#unlock'); unlock_pw(Cc, NEW); Cc.wait_for_selector('text=Netflix')
+
+        # v1 backup upgrade
+        v1 = os.path.join(shots, 'backup.vault')
+        if os.path.exists(v1):
+            Cc.click('[aria-label="Lock now"]')
+            with Cc.expect_file_chooser() as fc:
+                Cc.click('text=Restore backup')
+            fc.value.set_files(v1)
+            Cc.click('.modal button[type=submit]')  # confirm replace
+            Cc.fill('.modal input', MP); Cc.click('.modal button[type=submit]')
+            Cc.wait_for_selector('#recovery-code')
+        b.close()
+finally:
+    srv.terminate()
+
+print('ERRORS:', errors)
+assert not errors
+print('E2E v2 passed')

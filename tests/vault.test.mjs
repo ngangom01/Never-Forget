@@ -1,0 +1,52 @@
+import assert from 'node:assert/strict';
+import * as V from '../vault.js';
+import { b64 } from '../crypto.js';
+
+const data = { entries: [{ id: 'a', name: 'Bank', password: 'pässwörd' }], settings: {} };
+const t0 = Date.now();
+const { file, vk, recoveryCode } = await V.createVault('Lantern-Quiet-Harbor-27', data);
+console.log('create (argon2id 64MiB):', Date.now() - t0, 'ms');
+assert.match(recoveryCode, /^([A-Z2-7]{4}-){7}[A-Z2-7]{4}$/);
+assert.ok(!JSON.stringify(file).includes('Bank'));
+
+// password, recovery
+assert.deepEqual((await V.unlockWithPassword(file, 'Lantern-Quiet-Harbor-27')).data, data);
+await assert.rejects(V.unlockWithPassword(file, 'wrong'), /WRONG_KEY/);
+assert.deepEqual((await V.unlockWithRecovery(file, recoveryCode.toLowerCase().replace(/-/g, ' '))).data, data);
+await assert.rejects(V.unlockWithRecovery(file, 'AAAA-AAAA-AAAA-AAAA-AAAA-AAAA-AAAA-AAAA'), /WRONG_KEY/);
+
+// passkey slot with a simulated PRF output
+const prf = crypto.getRandomValues(new Uint8Array(32));
+let f2 = V.upsertSlot(file, await V.makePasskeySlot(vk, { credId: 'cred_ABC-123_xyzxyzxyzxyzxyz', prfSalt: b64.to(new Uint8Array(32)), label: 'iPhone', prf: prf.slice() }));
+assert.deepEqual((await V.unlockWithPasskey(f2, 'cred_ABC-123_xyzxyzxyzxyzxyz', prf.slice())).data, data);
+await assert.rejects(V.unlockWithPasskey(f2, 'cred_ABC-123_xyzxyzxyzxyzxyz', new Uint8Array(32)), /WRONG_KEY/);
+assert.equal(V.passkeySlots(f2).length, 1);
+
+// tampered slot params (e.g. swapped label/credId) fail authentication
+const tam = structuredClone(f2); tam.slots.find((s) => s.type === 'passkey').params.label = 'evil';
+await assert.rejects(V.unlockWithPasskey(tam, 'cred_ABC-123_xyzxyzxyzxyzxyz', prf.slice()), /WRONG_KEY/);
+
+// argon params downgrade rejected
+const weak = structuredClone(file); weak.slots[0].params.m = 1024;
+await assert.rejects(V.unlockWithPassword(weak, 'x'), /Unsafe/);
+
+// both layers: tamper outer ciphertext
+const t = structuredClone(file); const ct = b64.from(t.payload.ct); ct[40] ^= 1; t.payload.ct = b64.to(ct);
+await assert.rejects(V.unlockWithPassword(t, 'Lantern-Quiet-Harbor-27'), /WRONG_KEY/);
+
+// change password keeps the same VK; remove passkey; merge slots LWW
+const f3 = V.upsertSlot(f2, await V.makePasswordSlot(vk, 'New-Tide-Copper-Falcon-9'));
+await assert.rejects(V.unlockWithPassword(f3, 'Lantern-Quiet-Harbor-27'));
+assert.deepEqual((await V.unlockWithPassword(f3, 'New-Tide-Copper-Falcon-9')).data, data);
+await new Promise((r) => setTimeout(r, 5));
+const f4 = V.removeSlot(f3, V.passkeySlots(f3)[0].id);
+assert.equal(V.passkeySlots(f4).length, 0);
+const merged = V.mergeSlots(f2.slots, f4.slots);
+assert.equal(merged.find((s) => s.id === 'password').params.salt, f3.slots.find((s) => s.id === 'password').params.salt);
+assert.equal(V.passkeySlots({ slots: merged }).length, 0);
+
+// fresh nonces each seal
+const s1 = await V.seal(vk, data), s2 = await V.seal(vk, data);
+assert.notEqual(s1.nonce, s2.nonce);
+assert.ok(V.isVaultFile(file));
+console.log('All vault v2 tests passed');

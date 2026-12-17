@@ -1,7 +1,7 @@
 {
-  "name": "Vaultkeep",
-  "short_name": "Vaultkeep",
-  "description": "Personal, offline, end-to-end encrypted password manager",
+  "name": "Never Forget",
+  "short_name": "Never Forget",
+  "description": "Personal password manager: passkey unlock, double encryption, private sync",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

@@ -1,0 +1,29 @@
+name: Never Forget Backup
+version: "1.0.0"
+slug: never_forget_backup
+description: Copies your encrypted Never Forget vault from Google Drive and keeps versioned backups on this device.
+url: https://github.com/ngangom01/Never-Forget
+arch:
+  - aarch64
+  - amd64
+  - armv7
+init: false
+startup: application
+boot: auto
+map:
+  - type: share
+    read_only: false
+options:
+  client_id: ""
+  client_secret: ""
+  auth_code: ""
+  app_url: "https://ngangom01.github.io/Never-Forget/"
+  interval_minutes: 60
+  keep_days: 30
+schema:
+  client_id: str
+  client_secret: password
+  auth_code: "str?"
+  app_url: url
+  interval_minutes: "int(15,1440)"
+  keep_days: "int(1,365)"

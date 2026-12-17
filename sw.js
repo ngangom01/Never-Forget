@@ -1,11 +1,16 @@
-// Offline support: caches the app shell. The vault itself lives in localStorage, never in this cache.
-const CACHE = 'vaultkeep-v1.0.0';
-const SHELL = ['./', './index.html', './app.js', './crypto.js', './styles.css', './manifest.json',
-  './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png'];
+// Offline support + update protection.
+// The app runs from this cache. A new version is downloaded in the background but only takes over
+// when you tap "Install", so changed code on the host can never silently replace the app you unlock with.
+// The vault itself lives in localStorage, never in this cache.
+const CACHE = 'never-forget-v2.0.0';
+const SHELL = ['./', './index.html', './app.js', './crypto.js', './vault.js', './passkey.js', './sync.js', './config.js',
+  './vendor/crypto-libs.js', './styles.css', './manifest.json', './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png'];
 
 self.addEventListener('install', (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting()));
+  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL.map((u) => new Request(u, { cache: 'reload' })))));
 });
+
+self.addEventListener('message', (e) => { if (e.data === 'SKIP_WAITING') self.skipWaiting(); });
 
 self.addEventListener('activate', (e) => {
   e.waitUntil(caches.keys()
@@ -13,16 +18,14 @@ self.addEventListener('activate', (e) => {
     .then(() => self.clients.claim()));
 });
 
-// Network first (so updates arrive), fall back to cache when offline.
+// Cache first for the app's own files; everything else (Google APIs) goes to the network untouched.
 self.addEventListener('fetch', (e) => {
   const url = new URL(e.request.url);
   if (e.request.method !== 'GET' || url.origin !== location.origin) return;
-  e.respondWith(
-    fetch(e.request)
-      .then((res) => {
-        if (res.ok) { const copy = res.clone(); caches.open(CACHE).then((c) => c.put(e.request, copy)); }
-        return res;
-      })
-      .catch(() => caches.match(e.request, { ignoreSearch: true }).then((r) => r || caches.match('./index.html')))
-  );
+  e.respondWith(caches.open(CACHE).then(async (c) => {
+    const hit = await c.match(e.request, { ignoreSearch: true });
+    if (hit) return hit;
+    if (e.request.mode === 'navigate') { const idx = await c.match('./index.html'); if (idx) return idx; }
+    return fetch(e.request);
+  }));
 });

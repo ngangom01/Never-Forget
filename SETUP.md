@@ -1,0 +1,50 @@
+# Setup (once, about 20 minutes)
+
+## 1. Turn on hosting
+GitHub repo → **Settings → Pages** → Source: *Deploy from a branch* → `main` / `(root)` → Save.
+The app appears at `https://ngangom01.github.io/Never-Forget/` after a minute.
+
+Protect the GitHub account with a **passkey or 2FA**: whoever controls the repo controls the app code.
+
+## 2. Google Drive sync (Google Cloud Console)
+1. Go to <https://console.cloud.google.com> and create a project called **Never Forget**.
+2. **APIs & Services → Library** → search **Google Drive API** → **Enable**.
+3. **Google Auth Platform → Branding**: app name *Never Forget*, your email for support and developer contact.
+4. **Audience**: *External*. Add yourself as a test user, then **Publish app** (In production).
+   The only scope used (`drive.appdata`) is non-sensitive, so Google needs no review, and publishing stops sign-ins from expiring every 7 days.
+5. **Data access → Add or remove scopes** → tick `https://www.googleapis.com/auth/drive.appdata` → Save.
+6. **Clients → Create client → Web application**
+   - Authorized JavaScript origins: `https://ngangom01.github.io`
+   - Authorized redirect URIs: `https://ngangom01.github.io/Never-Forget/`
+7. Copy the **Client ID** into `config.js` (`GOOGLE_CLIENT_ID = '…apps.googleusercontent.com'`). It is public and safe to commit.
+   Keep the **Client secret** private: it goes only into the Home Assistant add-on (step 5).
+
+## 3. First device (e.g. iPhone)
+1. Open the app in Safari → Share → **Add to Home Screen**, then open it from the home screen.
+2. Create the vault with a strong master password (4–5 random words plus a number).
+3. **Store the recovery key** offline (print it or write it down).
+4. Settings → **Add a passkey on this device** (Face ID).
+5. Settings → **Turn on Google Drive sync** → sign in with Google.
+6. Settings → **Import CSV** to bring in your LastPass export, then delete the CSV file.
+
+## 4. Every other device
+Open the app → **I already have a vault: get it from Google Drive** → sign in → unlock with master password (or the Apple passkey on iPad/Mac).
+- **Pixel or Chrome on the PC:** Settings → **Add a passkey on this device** and save it to *Google Password Manager*. It then works on both.
+- Install the app: Pixel (Chrome ⋮ → *Install app*), Mac/PC (install icon in the address bar), iPad (Share → *Add to Home Screen*).
+
+## 5. Raspberry Pi backups (Home Assistant)
+1. Home Assistant → **Settings → Add-ons → Add-on Store → ⋮ → Repositories** → add
+   `https://github.com/ngangom01/Never-Forget` → close.
+2. Install **Never Forget Backup** (first build takes a few minutes on the Pi).
+3. **Configuration** tab: paste `client_id` and `client_secret` from step 2.
+4. In the app: Settings → **Get a connection code for the Pi** → sign in → copy the code.
+5. Paste it into `auth_code` in the add-on configuration within 10 minutes, **Save**, then **Start**.
+6. The **Log** tab should show *Connected to Google Drive* and *Saved new backup*.
+
+Backups land in `/share/never-forget/` (reachable via the Samba share add-on): `latest.json` plus timestamped versions, 30 days kept.
+To restore one: copy it to a device and use **Restore backup** in the app.
+
+## If something goes wrong
+- **Sync paused: tap to reconnect Google**: sign in again; your local changes are kept and sync afterwards.
+- **Lost a phone**: Settings → Passkeys → remove that device's passkey (if it was the only Apple device) and sign the phone out of Google.
+- **Forgot the master password**: on the lock screen choose **Use recovery key**, then Settings → Change master password.
