@@ -200,3 +200,5 @@ textarea.input { resize: vertical; }
 :root[data-theme="light"] .toast-action { color: #ff8a8d; }
 .trash-link { display: block; margin: 1.2rem auto 0; color: var(--muted); }
 .rot45 .ico { transform: rotate(45deg); }
+
+.avatar img.pending { display: none; }

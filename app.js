@@ -333,12 +333,33 @@ function avatar(e) {
   if (href && href.startsWith('https://') && !/^https:\/\/[^/]*\.(local|lan|home)\b|^https:\/\/(\d+\.){3}\d+/.test(href)) {
     const origin = new URL(href).origin;
     const tries = [`${origin}/apple-touch-icon.png`, `${origin}/favicon.ico`];
-    const img = h('img', { alt: '', loading: 'lazy', decoding: 'async', referrerpolicy: 'no-referrer' });
-    img.addEventListener('load', () => { if (img.naturalWidth >= 16) { el.classList.add('has-img'); el.replaceChildren(img); } });
-    img.addEventListener('error', () => { tries.shift(); if (tries.length) img.src = tries[0]; });
-    img.src = tries[0];
+    // The image sits hidden inside the icon box while it loads, then replaces the key.
+    const img = h('img', { alt: '', decoding: 'async', referrerpolicy: 'no-referrer', class: 'pending' });
+    img.addEventListener('load', () => {
+      if (img.naturalWidth >= 16) { img.classList.remove('pending'); el.classList.add('has-img'); el.replaceChildren(img); }
+      else img.remove();
+    });
+    img.addEventListener('error', () => { tries.shift(); if (tries.length) img.src = tries[0]; else img.remove(); });
+    el.append(img);
+    // Start loading only when the row is on screen.
+    iconObserver().observe(el);
+    el._loadIcon = () => { img.src = tries[0]; };
   }
   return el;
+}
+
+let iconIO = null;
+function iconObserver() {
+  if (!iconIO) {
+    iconIO = new IntersectionObserver((entries) => {
+      for (const en of entries) {
+        if (!en.isIntersecting) continue;
+        iconIO.unobserve(en.target);
+        en.target._loadIcon?.(); en.target._loadIcon = null;
+      }
+    }, { rootMargin: '200px' });
+  }
+  return iconIO;
 }
 
 // ---------- people (whose account is it?) ----------
