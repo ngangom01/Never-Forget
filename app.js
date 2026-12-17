@@ -345,6 +345,7 @@ function lock(reason) {
   if (S.timers.clip) clearClipboard();
   clearInterval(S.timers.totp);
   S.vk?.fill(0);
+  S.sel = null; document.body.classList.remove('selecting');
   S.vk = null; S.file = null; S.data = null; S.recoveryCode = null;
   S.view = 'list'; S.selectedId = null; S.editing = null; S.query = ''; S.reveal = false;
   render();
@@ -367,6 +368,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 function go(view, extra = {}) {
+  if (view !== 'list') { S.sel = null; document.body.classList.remove('selecting'); }
   Object.assign(S, { view, reveal: false }, extra);
   render();
   window.scrollTo(0, 0);
@@ -587,35 +589,130 @@ function healthCounts() {
   return { weak, reused, old, total: logins.length };
 }
 
+// Long press (or right-click) on an element. Returns a function that tells a click handler to ignore
+// the click that ends a long press.
+function longPress(el, onLong) {
+  let t = null, x = 0, y = 0, fired = false;
+  const cancel = () => clearTimeout(t);
+  el.addEventListener('pointerdown', (ev) => {
+    fired = false; x = ev.clientX; y = ev.clientY; cancel();
+    t = setTimeout(() => { fired = true; navigator.vibrate?.(15); onLong(); }, 450);
+  });
+  el.addEventListener('pointermove', (ev) => { if (Math.abs(ev.clientX - x) + Math.abs(ev.clientY - y) > 10) cancel(); });
+  ['pointerup', 'pointercancel', 'pointerleave'].forEach((n) => el.addEventListener(n, cancel));
+  el.addEventListener('contextmenu', (ev) => { ev.preventDefault(); if (!fired) { fired = true; onLong(); } });
+  return () => { const f = fired; fired = false; return f; };
+}
+
+const NOTES_KEY = '__notes';
+const NO_GROUP = 'No group';
+let persistTimer = null;
+const persistSoon = () => { clearTimeout(persistTimer); persistTimer = setTimeout(() => { if (S.vk) persist().catch(() => {}); }, 800); };
+
 function listView() {
   const entries = live();
-  const folders = [...new Set(entries.map((e) => e.folder).filter(Boolean))].sort();
-  const listEl = h('div', { class: 'list' });
+  const st = S.data.settings;
+  st.expanded = st.expanded && typeof st.expanded === 'object' ? st.expanded : {};
+  const listEl = h('div', { class: 'list grouped' });
   const chipsEl = h('div', { class: 'chips' });
+  const selBar = h('div', { class: 'sel-bar', role: 'toolbar', 'aria-label': 'Selection' });
+  const fab = h('button', { class: 'fab', type: 'button', 'aria-label': 'Add item', onClick: () => (S.filter === 'note' ? newEntry('note') : addMenu()) }, icon('plus'));
+  let visible = [];
+  // Small vaults start with groups open, large ones collapsed; your choice per group is remembered.
+  const isOpen = (key) => (key in st.expanded ? !!st.expanded[key] : entries.length <= 30);
+  if (S.sel && !(S.sel instanceof Set)) S.sel = null;
 
-  const filters = [['all', 'All'], ['fav', 'Favorites'], ['login', 'Logins'], ['totp', '2FA codes'], ['note', 'Notes'], ...folders.map((f) => [`f:${f}`, f])];
+  const noteCount = entries.filter((e) => e.type === 'note').length;
+  const filters = [['all', 'All'], ['note', `Secure notes${noteCount ? ` (${noteCount})` : ''}`], ['fav', 'Favorites'], ['totp', '2FA codes']];
+  if (!filters.some(([k]) => k === S.filter)) S.filter = 'all';
   const drawChips = () => chipsEl.replaceChildren(...filters.map(([k, label]) =>
-    h('button', { class: `chip ${S.filter === k ? 'on' : ''}`, type: 'button', onClick: () => { S.filter = k; drawChips(); drawList(); } }, label)));
+    h('button', { class: `chip ${S.filter === k ? 'on' : ''} ${k === 'note' ? 'chip-note' : ''}`, type: 'button', onClick: () => { S.filter = k; drawChips(); drawList(); } },
+      k === 'note' && icon('note'), label)));
 
   const ownerEl = h('div', { class: 'segmented', role: 'tablist', 'aria-label': 'Whose items' });
   const owners = [['all', 'All'], ...people().map((p) => [p.id, p.name]), ['shared', 'Shared']];
   const drawOwners = () => ownerEl.replaceChildren(...owners.map(([k, label]) =>
     h('button', { class: S.owner === k ? 'on' : '', type: 'button', role: 'tab', 'aria-selected': String(S.owner === k),
       onClick: () => { S.owner = k; drawOwners(); drawList(); } }, label)));
+
+  // ---- selection mode ----
+  const startSelect = (id) => { S.sel = new Set(id ? [id] : []); drawList(); drawSel(); };
+  const endSelect = () => { S.sel = null; drawList(); drawSel(); };
+  const toggle = (id) => { S.sel.has(id) ? S.sel.delete(id) : S.sel.add(id); drawList(); drawSel(); };
+  const deleteSelected = async () => {
+    const n = S.sel.size;
+    if (!n) return;
+    const names = entries.filter((e) => S.sel.has(e.id)).slice(0, 5).map((e) => `• ${e.name}`).join('\n');
+    const ok = await modal({ title: `Delete ${n} item${n === 1 ? '' : 's'}?`, text: `${names}${n > 5 ? `\n…and ${n - 5} more` : ''}\n\nThey are removed from the vault on all your devices.`, ok: 'Delete', danger: true });
+    if (!ok) return;
+    const now = Date.now();
+    S.data.entries = S.data.entries.map((e) => (S.sel.has(e.id) ? { id: e.id, deleted: true, updatedAt: now } : e));
+    S.sel = null;
+    await save();
+    toast(`Deleted ${n} item${n === 1 ? '' : 's'}`);
+    render();
+  };
+  const drawSel = () => {
+    document.body.classList.toggle('selecting', !!S.sel);
+    fab.hidden = !!S.sel;
+    if (!S.sel) { selBar.replaceChildren(); selBar.hidden = true; return; }
+    selBar.hidden = false;
+    const allOn = visible.length > 0 && visible.every((e) => S.sel.has(e.id));
+    selBar.replaceChildren(
+      h('button', { class: 'btn ghost', type: 'button', onClick: endSelect }, 'Cancel'),
+      h('span', { class: 'sel-count' }, `${S.sel.size} selected`),
+      h('button', { class: 'btn ghost', type: 'button', onClick: () => { visible.forEach((e) => (allOn ? S.sel.delete(e.id) : S.sel.add(e.id))); drawList(); drawSel(); } }, allOn ? 'None' : 'All'),
+      h('button', { class: 'btn danger', type: 'button', disabled: !S.sel.size, onClick: deleteSelected }, 'Delete'));
+  };
+
+  const row = (e) => {
+    const selected = S.sel?.has(e.id);
+    const main = h('button', { class: 'item-main', type: 'button', 'aria-pressed': S.sel ? String(!!selected) : null },
+      S.sel ? h('span', { class: `check-dot ${selected ? 'on' : ''}`, 'aria-hidden': 'true' }) : null,
+      avatar(e),
+      h('div', { class: 'item-text' },
+        h('strong', {}, e.name, e.favorite && h('span', { class: 'star', 'aria-label': 'favorite' }, ' ★')),
+        h('small', {}, S.owner === 'all' && e.owner !== 'u1' && h('span', { class: 'tag owner' }, personName(e.owner)), e.totp && h('span', { class: 'tag' }, '2FA'),
+          e.type === 'note' ? (e.notes || '').split('\n')[0].slice(0, 60) || 'Secure note' : e.username || hostOf(e.url) || '')));
+    const wasLong = longPress(main, () => (S.sel ? toggle(e.id) : startSelect(e.id)));
+    main.addEventListener('click', () => {
+      if (wasLong()) return;
+      if (S.sel) toggle(e.id); else go('detail', { selectedId: e.id });
+    });
+    return h('div', { class: `item ${selected ? 'selected' : ''}` }, main,
+      !S.sel && e.type !== 'note' && e.password && iconBtn('copy', `Copy password for ${e.name}`, () => copy(e.password, 'Password')));
+  };
+
+  const section = (key, title, items, { pinned = false, searching = false } = {}) => {
+    const open = searching || isOpen(key);
+    const groupSel = S.sel && items.every((e) => S.sel.has(e.id));
+    const head = h('button', { class: `group-head ${pinned ? 'pinned' : ''}`, type: 'button', 'aria-expanded': String(open),
+      onClick: () => {
+        if (S.sel) { items.forEach((e) => (groupSel ? S.sel.delete(e.id) : S.sel.add(e.id))); drawList(); drawSel(); return; }
+        if (searching) return;
+        st.expanded[key] = !open;
+        persistSoon(); drawList();
+      } },
+      S.sel ? h('span', { class: `check-dot ${groupSel ? 'on' : ''}`, 'aria-hidden': 'true' }) : h('span', { class: `chev ${open ? 'open' : ''}`, 'aria-hidden': 'true' }),
+      pinned && icon('note'),
+      h('span', { class: 'group-name' }, title),
+      h('span', { class: 'group-count' }, String(items.length)));
+    return h('section', { class: 'group' }, head, open && items.map(row));
+  };
+
   const drawList = () => {
     const q = S.query.trim().toLowerCase();
     let items = entries.filter((e) => {
       if (S.owner === 'shared' && e.owner) return false;
       if (S.owner !== 'all' && S.owner !== 'shared' && e.owner !== S.owner) return false;
       if (S.filter === 'fav' && !e.favorite) return false;
-      if (S.filter === 'login' && e.type === 'note') return false;
       if (S.filter === 'note' && e.type !== 'note') return false;
       if (S.filter === 'totp' && !e.totp) return false;
-      if (S.filter.startsWith('f:') && e.folder !== S.filter.slice(2)) return false;
       if (!q) return true;
       return [e.name, e.username, e.url, e.folder, e.notes].some((v) => (v || '').toLowerCase().includes(q));
     });
     items.sort((a, b) => (b.favorite - a.favorite) || a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
+    visible = items;
     if (!entries.length) {
       listEl.replaceChildren(h('div', { class: 'empty' },
         h('p', {}, 'Your vault is empty.'),
@@ -624,26 +721,47 @@ function listView() {
           h('button', { class: 'btn ghost', type: 'button', onClick: () => go('settings') }, 'Import from LastPass'))));
       return;
     }
-    if (!items.length) { listEl.replaceChildren(h('p', { class: 'muted center pad' }, 'No matches.')); return; }
-    listEl.replaceChildren(...items.map((e) => h('div', { class: 'item' },
-      h('button', { class: 'item-main', type: 'button', onClick: () => go('detail', { selectedId: e.id }) },
-        avatar(e),
-        h('div', { class: 'item-text' },
-          h('strong', {}, e.name, e.favorite && h('span', { class: 'star', 'aria-label': 'favorite' }, ' ★')),
-          h('small', {}, S.owner === 'all' && e.owner !== 'u1' && h('span', { class: 'tag owner' }, personName(e.owner)), e.totp && h('span', { class: 'tag' }, '2FA'), e.type === 'note' ? 'Secure note' : e.username || hostOf(e.url) || ''))),
-      e.type !== 'note' && e.password && iconBtn('copy', `Copy password for ${e.name}`, () => copy(e.password, 'Password')))));
+    if (!items.length) {
+      listEl.replaceChildren(h('div', { class: 'empty' }, h('p', {}, S.filter === 'note' && !q ? 'No secure notes yet.' : 'No matches.'),
+        S.filter === 'note' && !q && h('button', { class: 'btn primary', type: 'button', onClick: () => newEntry('note') }, 'Add a secure note')));
+      return;
+    }
+    const searching = !!q;
+    // Secure notes view: one flat list, no grouping needed.
+    if (S.filter === 'note') { listEl.replaceChildren(...items.map(row)); return; }
+    const notes = items.filter((e) => e.type === 'note');
+    const groups = new Map();
+    for (const e of items) {
+      if (e.type === 'note') continue;
+      const g = e.folder || NO_GROUP;
+      if (!groups.has(g)) groups.set(g, []);
+      groups.get(g).push(e);
+    }
+    const last = (g) => (g === NO_GROUP ? 2 : /^other$/i.test(g) ? 1 : 0); // "Other" and "No group" go to the end
+    const names = [...groups.keys()].sort((a, b) => last(a) - last(b) || a.localeCompare(b, undefined, { sensitivity: 'base' }));
+    const allKeys = [...(notes.length ? [NOTES_KEY] : []), ...names];
+    const anyOpen = allKeys.some((k) => isOpen(k));
+    const tools = !searching && allKeys.length > 1 && h('div', { class: 'group-tools' },
+      h('button', { class: 'link-btn', type: 'button', onClick: () => {
+        allKeys.forEach((k) => { st.expanded[k] = !anyOpen; });
+        persistSoon(); drawList();
+      } }, anyOpen ? 'Collapse all' : 'Expand all'),
+      !S.sel && h('button', { class: 'link-btn', type: 'button', onClick: () => startSelect() }, 'Select'));
+    listEl.replaceChildren(
+      tools || '',
+      notes.length ? section(NOTES_KEY, 'Secure notes', notes, { pinned: true, searching }) : '',
+      ...names.map((g) => section(g, g.replace(/\//g, ' › '), groups.get(g), { searching })));
   };
 
   const search = h('input', {
     class: 'input search', type: 'search', placeholder: `Search ${entries.length} items`, value: S.query,
     'aria-label': 'Search vault', autocomplete: 'off', spellcheck: 'false',
   });
-  search.addEventListener('input', () => { S.query = search.value; drawList(); });
+  search.addEventListener('input', () => { S.query = search.value; drawList(); drawSel(); });
 
   const hc = healthCounts();
-  const st = S.data.settings;
   const pkCount = V.passkeySlots(S.file).length;
-  drawOwners(); drawChips(); drawList();
+  drawOwners(); drawChips(); drawList(); drawSel();
 
   return h('div', { class: 'screen' },
     topbar('Never Forget', { actions: [
@@ -661,7 +779,7 @@ function listView() {
       (hc.weak.length || hc.reused.length) ? h('button', { class: 'banner', type: 'button', onClick: () => go('health') },
         `Security check: ${hc.weak.length} weak, ${hc.reused.length} reused passwords`) : null,
       listEl),
-    h('button', { class: 'fab', type: 'button', 'aria-label': 'Add item', onClick: () => addMenu() }, icon('plus')));
+    fab, selBar);
 }
 
 async function addMenu() {
