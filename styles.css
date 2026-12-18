@@ -231,3 +231,10 @@ details.panel > .panel-body { padding: 1rem 1.1rem 1.1rem; }
 textarea.notes-input { min-height: 9rem; line-height: 1.45; }
 
 .center-link { display: block; margin: -.3rem auto 0; }
+
+/* devices syncing the vault */
+.devices { border: 1px solid var(--line); border-radius: 12px; padding: .7rem .8rem .2rem; }
+.devices-head { margin-bottom: .2rem; }
+.item.device .item-main { padding: .55rem .1rem; }
+.item.device .tag.owner { margin-left: .4rem; vertical-align: 2px; }
+.item.device.stale .item-text { opacity: .6; }

@@ -126,6 +126,11 @@ try:
         time.sleep(3)
         assert 'Netflix' not in DRIVE['file']
 
+        # both devices are listed (encrypted, synced) under Settings > Sync
+        B.click('[aria-label="Back"]')
+        open_settings(B); B.wait_for_selector('text=Devices syncing this vault (2)')
+        assert B.locator('.item.device .tag:text-is("This device")').count() == 1
+        B.click('[aria-label="Back"]')
         # A picks it up on next sync
         A.click('[aria-label="Lock now"]'); A.click('text=Unlock with passkey')
         A.wait_for_selector('text=Netflix')

@@ -110,6 +110,7 @@ function normalizeData(d) {
   data.entries = Array.isArray(data.entries) ? data.entries : [];
   data.settings = { ...DEFAULT_SETTINGS, ...(data.settings || {}) };
   data.settings.gen = { ...DEFAULT_SETTINGS.gen, ...(data.settings.gen || {}) };
+  data.devices = data.devices && typeof data.devices === 'object' ? data.devices : {};
   if (!Array.isArray(data.settings.people) || data.settings.people.length !== 2) data.settings.people = structuredClone(DEFAULT_SETTINGS.people);
   return data;
 }
@@ -151,6 +152,44 @@ function syncStatusText() {
   }
 }
 
+// ---------- devices that sync this vault ----------
+// Each device keeps a random id; its name, app version and last sync are stored inside the encrypted
+// vault, so every device can list the others. A removed device reappears if it syncs again.
+const DEVICE_ID = 'nf.deviceId';
+function deviceId() {
+  let id = localStorage.getItem(DEVICE_ID);
+  if (!id) { id = C.randomId().slice(0, 16); localStorage.setItem(DEVICE_ID, id); }
+  return id;
+}
+function defaultDeviceName() {
+  const ua = navigator.userAgent;
+  const installed = matchMedia('(display-mode: standalone)').matches || navigator.standalone;
+  const browser = installed ? 'Home Screen app' : /Edg\//.test(ua) ? 'Edge' : /CriOS|Chrome\//.test(ua) ? 'Chrome' : /FxiOS|Firefox\//.test(ua) ? 'Firefox' : /Safari\//.test(ua) ? 'Safari' : 'Browser';
+  return `${P.deviceName()} · ${browser}`;
+}
+function mergeDevices(a = {}, b = {}) {
+  const out = { ...a };
+  for (const [id, d] of Object.entries(b)) {
+    const cur = out[id];
+    if (!cur || (d.at || 0) > (cur.at || 0)) out[id] = d;
+  }
+  return out;
+}
+function touchThisDevice() {
+  const id = deviceId();
+  const cur = S.data.devices[id];
+  S.data.devices[id] = { name: cur && !cur.removed && cur.name ? cur.name : defaultDeviceName(), version: VERSION, lastSync: Date.now(), at: Date.now() };
+}
+function ago(ts) {
+  const m = Math.round((Date.now() - ts) / 60000);
+  if (m < 1) return 'just now';
+  if (m < 60) return `${m} min ago`;
+  const hrs = Math.round(m / 60);
+  if (hrs < 24) return `${hrs} h ago`;
+  const d = Math.round(hrs / 24);
+  return d < 30 ? `${d} day${d === 1 ? '' : 's'} ago` : fmtDate(ts);
+}
+
 async function syncNow() {
   if (!syncOn() || !S.vk) return;
   if (!Sync.token()) return setSync('auth');
@@ -162,11 +201,14 @@ async function syncNow() {
       if (!V.isVaultFile(remote.file) || remote.file.vaultId !== S.file.vaultId) return setSync('conflict');
       let rdata;
       try { rdata = await V.open(S.vk, remote.file.payload); } catch { return setSync('conflict'); }
-      const m = C.mergeEntries(S.data.entries, normalizeData(rdata).entries);
+      const nd = normalizeData(rdata);
+      const m = C.mergeEntries(S.data.entries, nd.entries);
       S.data.entries = m.entries;
+      S.data.devices = mergeDevices(S.data.devices, nd.devices);
       S.file = { ...S.file, slots: V.mergeSlots(S.file.slots, remote.file.slots) };
       if (m.added || m.updated) toast(`Synced: ${m.added} new, ${m.updated} updated`);
     }
+    touchThisDevice();
     await persist();
     await Sync.push(S.file, remote?.id);
     localStorage.removeItem(PENDING);
@@ -1356,6 +1398,39 @@ function updatePanelsBtn() {
   if (btn) btn.textContent = [...document.querySelectorAll('details.panel')].every((x) => x.open) ? 'Collapse all' : 'Expand all';
 }
 
+function devicesList() {
+  const me = deviceId();
+  const list = Object.entries(S.data.devices || {}).filter(([, d]) => !d.removed)
+    .sort(([a, x], [b, y]) => (b === me) - (a === me) || (y.lastSync || 0) - (x.lastSync || 0));
+  if (!list.length) return h('p', { class: 'muted small' }, 'Devices appear here after their first sync.');
+  const rename = async () => {
+    const r = await modal({ title: 'Name this device', fields: [{ name: 'n', label: 'Name shown on all your devices', placeholder: defaultDeviceName() }], ok: 'Save' });
+    if (!r || !r.n.trim()) return;
+    S.data.devices[me] = { ...S.data.devices[me], name: r.n.trim().slice(0, 40), at: Date.now() };
+    await save(); render();
+  };
+  const remove = async (id, d) => {
+    const ok = await modal({ title: `Remove "${d.name}" from the list?`, text: 'This only tidies the list. To stop a lost device from opening the vault, remove its passkey under Passkeys and sign it out of the Google account; if it syncs again, it reappears here.', ok: 'Remove' });
+    if (!ok) return;
+    S.data.devices[id] = { removed: true, at: Date.now() };
+    await save(); render();
+  };
+  return h('div', { class: 'devices' },
+    h('div', { class: 'devices-head' }, h('strong', {}, `Devices syncing this vault (${list.length})`)),
+    h('div', { class: 'list' }, list.map(([id, d]) => {
+      const stale = Date.now() - (d.lastSync || 0) > 30 * 86400000;
+      return h('div', { class: `item device ${stale ? 'stale' : ''}` },
+        h('div', { class: 'item-main static' },
+          h('div', { class: 'item-text' },
+            h('strong', {}, d.name, id === me && h('span', { class: 'tag owner' }, 'This device')),
+            h('small', {}, `Last synced ${ago(d.lastSync || 0)}${d.version ? ` · v${d.version}` : ''}${stale ? ' · inactive' : ''}`))),
+        id === me
+          ? h('button', { class: 'btn ghost', type: 'button', onClick: rename }, 'Rename')
+          : h('button', { class: 'btn ghost', type: 'button', onClick: () => remove(id, d) }, 'Remove'));
+    })),
+    h('p', { class: 'muted small' }, 'The Raspberry Pi backup isn\'t listed: it only copies the encrypted file and can\'t open the vault.'));
+}
+
 function settingsView() {
   const st = S.data.settings;
   const persistSettings = async () => { await save(); toast('Settings saved'); };
@@ -1622,6 +1697,7 @@ function settingsView() {
         !Sync.configured() ? h('p', { class: 'muted small' }, 'Sync is not set up yet: add your Google Client ID to config.js (see SETUP.md).')
           : syncOn() ? [
             h('p', { class: 'small', 'data-sync-account': '' }, syncAccountText()),
+            devicesList(),
             h('p', { class: 'small', 'data-sync-status': '' }, syncStatusText() || 'On'),
             h('p', { class: 'muted small' }, 'Sync runs by itself: when you unlock, a moment after every change, every 5 minutes while the app is open, and when you come back online. "Sync now" is only needed to force it. Your double-encrypted vault sits in a hidden app folder in this Google account\'s Drive; Google can\'t read it.'),
             S.sync.status === 'auth' && h('button', { class: 'btn primary block', type: 'button', onClick: () => Sync.startAuth('sync') }, 'Reconnect Google'),

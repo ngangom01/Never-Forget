@@ -2,7 +2,7 @@
 // The app runs from this cache. A new version is downloaded in the background but only takes over
 // when you tap "Install", so changed code on the host can never silently replace the app you unlock with.
 // The vault itself lives in localStorage, never in this cache.
-const CACHE = 'never-forget-v2.7.1-dev'; // "-dev" is replaced with the commit by the deploy workflow
+const CACHE = 'never-forget-v2.8.0-dev'; // "-dev" is replaced with the commit by the deploy workflow
 const SHELL = ['./', './index.html', './app.js', './crypto.js', './vault.js', './passkey.js', './sync.js', './icons.js', './config.js', './version.js',
   './vendor/crypto-libs.js', './vendor/qr.js', './styles.css', './manifest.json', './icons/icon.svg', './icons/icon-192.png', './icons/icon-512.png'];
 
