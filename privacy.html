@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <title>Never Forget: privacy policy</title>
+  <style>
+    body { font: 16px/1.55 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; max-width: 720px; margin: 0 auto; padding: 2rem 1.2rem 4rem; color: #151821; background: #f5f6f8; }
+    h1 { font-size: 1.6rem; margin-bottom: .2rem; } h2 { font-size: 1.1rem; margin-top: 2rem; }
+    .muted { color: #525b6b; } a { color: #c8282e; } code { background: #e9ecf2; padding: 0 .3rem; border-radius: 4px; }
+    @media (prefers-color-scheme: dark) { body { background: #0f1115; color: #e9ecf2; } .muted { color: #9aa3b2; } a { color: #f0626a; } code { background: #1f232c; } }
+  </style>
+</head>
+<body>
+  <h1>Never Forget: privacy policy</h1>
+  <p class="muted">Last updated 18 December 2026 · <a href="./">Open the app</a></p>
+
+  <p>Never Forget is a personal password manager that runs entirely in your browser. It is a private, non-commercial
+  tool for its owner's household. There is no Never Forget server, no account with us, no advertising and no analytics.</p>
+
+  <h2>What the app stores</h2>
+  <p>Your passwords and notes are encrypted on your device (AES-256-GCM and XChaCha20-Poly1305, with keys derived from
+  your master password, passkey or recovery key) before they are saved or sent anywhere. Only you can decrypt them.</p>
+
+  <h2>Google user data</h2>
+  <p>If you turn on sync, the app asks Google for the <code>drive.appdata</code> permission only. With it the app:</p>
+  <ul>
+    <li>stores one encrypted file, <code>never-forget-vault.json</code>, in a hidden app folder in your Google Drive, and reads it back to keep your devices in sync;</li>
+    <li>reads your Google account's name and email address to show you which account sync uses.</li>
+  </ul>
+  <p>The app cannot see any other file in your Google Drive. The vault file is encrypted before upload, so Google cannot
+  read its contents. Google data is used only to provide sync to you; it is not shared with anyone, sold, used for
+  advertising, or used to train AI models. The optional Raspberry Pi backup runs on your own hardware and copies the
+  same encrypted file. Use of information received from Google APIs adheres to the
+  <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>,
+  including the Limited Use requirements.</p>
+
+  <h2>Other connections</h2>
+  <ul>
+    <li><strong>Breach check</strong> (only when you start it): the first 5 characters of a one-way hash of each password are sent to Have I Been Pwned. Passwords never leave your device.</li>
+    <li><strong>Website icons</strong> (can be turned off): each icon is requested directly from that website once.</li>
+    <li><strong>Hosting</strong>: the app's code is served by GitHub Pages, which sees ordinary web requests.</li>
+  </ul>
+
+  <h2>Removing your data</h2>
+  <p>Erase the vault on a device in Settings. To remove the synced copy, open Google Drive on the web, go to
+  Settings, Manage apps, Never Forget, and choose Delete hidden app data; you can also remove the app's access at
+  <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>.</p>
+
+  <h2>Contact</h2>
+  <p>Questions: open an issue at <a href="https://github.com/ngangom01/Never-Forget/issues">github.com/ngangom01/Never-Forget</a>.</p>
+</body>
+</html>
