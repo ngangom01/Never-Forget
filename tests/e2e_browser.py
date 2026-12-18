@@ -33,6 +33,8 @@ def google(route):
             loc = f'{BASE}#access_token=tok123&expires_in=3600&token_type=Bearer&state={state}'
         return route.fulfill(status=302, headers={'location': loc})
     assert req.headers.get('authorization') == 'Bearer tok123', req.headers
+    if u.path == '/drive/v3/about':
+        return route.fulfill(status=200, headers=CORS, content_type='application/json', body=json.dumps({'user': {'displayName': 'Vault Test', 'emailAddress': 'vault.test@example.com'}}))
     if u.path == '/drive/v3/files':
         files = [{'id': 'f1', 'modifiedTime': 'x'}] if DRIVE['file'] else []
         return route.fulfill(status=200, headers=CORS, content_type='application/json', body=json.dumps({'files': files}))
@@ -107,6 +109,8 @@ try:
         cloud = json.loads(DRIVE['file'])
         assert cloud['format'] == 'neverforget-v2' and cloud['payload']['alg'] == 'aes-256-gcm+xchacha20-poly1305'
         assert any(s['type'] == 'passkey' for s in cloud['slots'])
+        # Settings shows which Google account the vault syncs with
+        open_settings(A); A.wait_for_selector('text=Google account: Vault Test · vault.test@example.com'); A.click('[aria-label="Back"]')
         A.screenshot(path=f'{shots}/v2-4-list.png')
 
         # device B: get vault from Google Drive, unlock with password, add entry

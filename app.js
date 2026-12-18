@@ -11,6 +11,7 @@ const THROTTLE = 'nf.throttle';
 const PENDING = 'nf.pending';
 const SYNC_ON = 'nf.syncOn';
 const LAST_SYNC = 'nf.lastSync';
+const SYNC_ACCOUNT = 'nf.syncAccount'; // the Google account this device syncs with (shown in Settings)
 const MIN_MASTER = 12;
 
 const DEFAULT_SETTINGS = {
@@ -130,6 +131,13 @@ function setSync(status, error = '') {
   S.sync = { status, error };
   document.querySelectorAll('[data-sync-status]').forEach((el) => el.replaceChildren(syncStatusText()));
 }
+function syncAccountText() {
+  try {
+    const a = JSON.parse(localStorage.getItem(SYNC_ACCOUNT));
+    return a?.email ? `Google account: ${a.name && a.name !== a.email ? `${a.name} · ` : ''}${a.email}` : 'Google account: checking…';
+  } catch { return 'Google account: checking…'; }
+}
+
 function syncStatusText() {
   if (!syncOn()) return '';
   const last = parseInt(localStorage.getItem(LAST_SYNC) || '0', 10);
@@ -163,6 +171,9 @@ async function syncNow() {
     await Sync.push(S.file, remote?.id);
     localStorage.removeItem(PENDING);
     localStorage.setItem(LAST_SYNC, String(Date.now()));
+    if (!localStorage.getItem(SYNC_ACCOUNT)) {
+      Sync.account().then((a) => { if (a.email) { localStorage.setItem(SYNC_ACCOUNT, JSON.stringify(a)); document.querySelectorAll('[data-sync-account]').forEach((el) => el.replaceChildren(syncAccountText())); } }).catch(() => {});
+    }
     setSync('ok');
     if (['list', 'detail'].includes(S.view) && !document.querySelector('.modal-back') && !document.activeElement?.matches('input,textarea')) render();
   } catch (e) {
@@ -634,7 +645,7 @@ function lockScreen(file) {
       fields: [{ name: 'c', placeholder: 'ERASE' }], ok: 'Erase', danger: true,
     });
     if (r?.c === 'ERASE') {
-      [STORE, STORE_PREV, PENDING, SYNC_ON, LAST_SYNC].forEach((k) => localStorage.removeItem(k)); Icons.erase();
+      [STORE, STORE_PREV, PENDING, SYNC_ON, LAST_SYNC, SYNC_ACCOUNT].forEach((k) => localStorage.removeItem(k)); Icons.erase();
       Sync.clearToken(); resetFails(); render(); toast('Vault erased from this device');
     }
   };
@@ -1480,7 +1491,7 @@ function settingsView() {
   const disableSync = async () => {
     const ok = await modal({ title: 'Turn off sync on this device?', text: 'Your vault stays on this device. The copy in Google Drive is not deleted. To move to another Google account, turn sync on again and pick that account.', ok: 'Turn off' });
     if (!ok) return;
-    localStorage.removeItem(SYNC_ON); Sync.clearToken(); setSync('idle'); render();
+    localStorage.removeItem(SYNC_ON); localStorage.removeItem(SYNC_ACCOUNT); Sync.clearToken(); setSync('idle'); render();
   };
   const resolveConflict = async () => {
     const r = await modal({ title: 'Different vault in Google Drive', text: 'Type REPLACE to overwrite the Google Drive vault with the one on this device. Make sure the other vault has nothing you need (you can restore it on another device first).', fields: [{ name: 'c', placeholder: 'REPLACE' }], ok: 'Replace cloud vault', danger: true });
@@ -1556,7 +1567,7 @@ function settingsView() {
   const eraseAll = async () => {
     const r = await modal({ title: 'Erase vault from this device?', text: 'Type ERASE to delete the vault in this browser. Google Drive and backup copies are not affected.', fields: [{ name: 'c', placeholder: 'ERASE' }], ok: 'Erase', danger: true });
     if (r?.c !== 'ERASE') return;
-    [STORE, STORE_PREV, PENDING, SYNC_ON, LAST_SYNC].forEach((k) => localStorage.removeItem(k)); Icons.erase();
+    [STORE, STORE_PREV, PENDING, SYNC_ON, LAST_SYNC, SYNC_ACCOUNT].forEach((k) => localStorage.removeItem(k)); Icons.erase();
     Sync.clearToken();
     lock('Vault erased from this device');
   };
@@ -1610,8 +1621,9 @@ function settingsView() {
       panel('Sync across devices',
         !Sync.configured() ? h('p', { class: 'muted small' }, 'Sync is not set up yet: add your Google Client ID to config.js (see SETUP.md).')
           : syncOn() ? [
+            h('p', { class: 'small', 'data-sync-account': '' }, syncAccountText()),
             h('p', { class: 'small', 'data-sync-status': '' }, syncStatusText() || 'On'),
-            h('p', { class: 'muted small' }, 'Your double-encrypted vault syncs through a hidden app folder in your Google Drive. Google can\'t read it.'),
+            h('p', { class: 'muted small' }, 'Sync runs by itself: when you unlock, a moment after every change, every 5 minutes while the app is open, and when you come back online. "Sync now" is only needed to force it. Your double-encrypted vault sits in a hidden app folder in this Google account\'s Drive; Google can\'t read it.'),
             S.sync.status === 'auth' && h('button', { class: 'btn primary block', type: 'button', onClick: () => Sync.startAuth('sync') }, 'Reconnect Google'),
             S.sync.status === 'conflict' && h('button', { class: 'btn ghost block danger-text', type: 'button', onClick: resolveConflict }, 'Replace the vault in Google Drive'),
             h('button', { class: 'btn ghost block', type: 'button', onClick: syncNow }, 'Sync now'),
@@ -1698,7 +1710,7 @@ async function boot() {
   }
   if (ret?.purpose === 'restore') {
     if (ret.ok) {
-      localStorage.setItem(SYNC_ON, '1');
+      localStorage.setItem(SYNC_ON, '1'); localStorage.removeItem(SYNC_ACCOUNT);
       try {
         const remote = await Sync.pull();
         if (remote && V.isVaultFile(remote.file)) { storeFile(remote.file); toast('Vault downloaded from Google Drive'); }
@@ -1706,7 +1718,7 @@ async function boot() {
       } catch { toast('Could not reach Google Drive', 'bad'); }
     } else toast('Google sign-in was cancelled', 'bad');
   } else if (ret?.purpose === 'sync') {
-    if (ret.ok) localStorage.setItem(SYNC_ON, '1');
+    if (ret.ok) { localStorage.setItem(SYNC_ON, '1'); localStorage.removeItem(SYNC_ACCOUNT); }
     else S.sync = { status: 'auth', error: ret.error };
   } else if (!ret && syncOn() && loadFile() && !Sync.token() && navigator.onLine) {
     Sync.startAuth('sync', { silent: true }); // returns here within a second if you're still signed in to Google

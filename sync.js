@@ -88,6 +88,13 @@ export async function pull() {
   return { id: meta.id, file: await r.json() };
 }
 
+// Which Google account the vault syncs with (name + email). Allowed by the same drive.appdata scope.
+export async function account() {
+  const r = await api(`${API}/about?fields=user(displayName,emailAddress)`);
+  const u = (await r.json()).user || {};
+  return { email: u.emailAddress || '', name: u.displayName || '' };
+}
+
 export async function push(file, id) {
   const body = JSON.stringify(file);
   if (id) {
