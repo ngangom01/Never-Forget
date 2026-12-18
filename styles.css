@@ -3,14 +3,14 @@
   --text: #e9ecf2; --muted: #9aa3b2; --accent: #e5484d; --accent-2: #ff6b6f;
   --good: #3fb950; --warn: #d29922; --bad: #f85149;
   /* WCAG AA (4.5:1) shades for text on backgrounds and white text on buttons */
-  --accent-text: #f0626a; --accent-btn: #d1343a; --accent-btn-hover: #b92a30; --bad-text: #ff6b63; --bad-btn: #cf222e; --good-text: #3fb950; --toast-action: #b3262b;
+  --note: #7fa7d9; --accent-text: #f0626a; --accent-btn: #d1343a; --accent-btn-hover: #b92a30; --bad-text: #ff6b63; --bad-btn: #cf222e; --good-text: #3fb950; --toast-action: #b3262b;
   --radius: 14px; --safe-b: env(safe-area-inset-bottom, 0px);
   color-scheme: dark;
 }
 @media (prefers-color-scheme: light) {
-  :root:not([data-theme="dark"]) { --bg: #f5f6f8; --surface: #fff; --surface2: #f0f2f5; --line: #e1e4ea; --text: #151821; --muted: #525b6b; color-scheme: light; --accent-text: #c8282e; --bad-text: #cf222e; --good-text: #1a7f37; --toast-action: #ff8a8d; }
+  :root:not([data-theme="dark"]) { --bg: #f5f6f8; --surface: #fff; --surface2: #f0f2f5; --line: #e1e4ea; --text: #151821; --muted: #525b6b; color-scheme: light; --note: #3d6a9e; --accent-text: #c8282e; --bad-text: #cf222e; --good-text: #1a7f37; --toast-action: #ff8a8d; }
 }
-:root[data-theme="light"] { --bg: #f5f6f8; --surface: #fff; --surface2: #f0f2f5; --line: #e1e4ea; --text: #151821; --muted: #525b6b; color-scheme: light; --accent-text: #c8282e; --bad-text: #cf222e; --good-text: #1a7f37; --toast-action: #ff8a8d; }
+:root[data-theme="light"] { --bg: #f5f6f8; --surface: #fff; --surface2: #f0f2f5; --line: #e1e4ea; --text: #151821; --muted: #525b6b; color-scheme: light; --note: #3d6a9e; --accent-text: #c8282e; --bad-text: #cf222e; --good-text: #1a7f37; --toast-action: #ff8a8d; }
 * { box-sizing: border-box; }
 html, body { margin: 0; background: var(--bg); color: var(--text); }
 body { font: 16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased; }
@@ -174,7 +174,7 @@ textarea.input { resize: vertical; }
 .group-head { width: 100%; display: flex; align-items: center; gap: .6rem; padding: .8rem .2rem; background: none; border: 0; cursor: pointer; text-align: left; font-weight: 700; }
 .group-head .group-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .group-head .group-count { color: var(--muted); font-weight: 600; font-size: .85rem; background: var(--surface2); border-radius: 999px; padding: .05rem .55rem; }
-.group-head.pinned { color: var(--accent-text); }
+.group-head.pinned { color: var(--note); }
 .group-head.pinned .ico { width: 18px; height: 18px; }
 .chev { width: 9px; height: 9px; border-right: 2px solid var(--muted); border-bottom: 2px solid var(--muted); transform: rotate(-45deg); transition: transform .15s; margin: 0 .3rem 0 .2rem; flex: none; }
 .chev.open { transform: rotate(45deg); }
@@ -183,7 +183,7 @@ textarea.input { resize: vertical; }
 .link-btn { background: none; border: 0; color: var(--accent-text); font-weight: 600; font-size: .9rem; cursor: pointer; padding: .3rem 0; }
 .chip { display: inline-flex; align-items: center; gap: .3rem; }
 .chip .ico { width: 15px; height: 15px; }
-.chip-note:not(.on) { color: var(--accent-text); border-color: color-mix(in srgb, var(--accent) 45%, transparent); }
+.chip-note:not(.on) { color: var(--note); border-color: color-mix(in srgb, var(--note) 45%, transparent); }
 
 /* selection mode */
 .item-main { -webkit-touch-callout: none; -webkit-user-select: none; user-select: none; }
@@ -224,3 +224,8 @@ details.panel:not([open]) > summary .chev { transform: rotate(-45deg); }
 details.panel[open] > summary { border-bottom: 1px solid var(--line); }
 details.panel > .panel-body { padding: 1rem 1.1rem 1.1rem; }
 /* solid top bar and group headers: no see-through blur, crisp text on iPhone */
+
+/* secure notes: calm blue instead of the red accent */
+.avatar.note { background: color-mix(in srgb, var(--note) 78%, #000); }
+/* notes box in edit mode: larger, grows with the text */
+textarea.notes-input { min-height: 9rem; line-height: 1.45; }

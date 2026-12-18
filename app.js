@@ -2,6 +2,7 @@ import * as C from './crypto.js';
 import * as V from './vault.js';
 import * as P from './passkey.js';
 import * as Sync from './sync.js';
+import * as Icons from './icons.js';
 import { VERSION, COMMIT, BUILT, REPO } from './version.js';
 
 const STORE = 'nf.vault';
@@ -111,9 +112,10 @@ function normalizeData(d) {
   if (!Array.isArray(data.settings.people) || data.settings.people.length !== 2) data.settings.people = structuredClone(DEFAULT_SETTINGS.people);
   return data;
 }
-function onUnlocked(file, r) {
+async function onUnlocked(file, r) {
   Object.assign(S, { vk: r.vk, file, data: normalizeData(r.data), lastActivity: Date.now() });
   purgeExpired();
+  await Icons.open(r.vk).catch(() => {});
   resetFails();
   go('list');
   syncNow();
@@ -327,25 +329,29 @@ function safeHref(url) {
 // Item icon: the website's own icon when enabled and available, otherwise a key (or note) symbol.
 function avatar(e) {
   let hsh = 0; for (const ch of e.name || '') hsh = (hsh * 31 + ch.charCodeAt(0)) >>> 0;
-  const fallback = icon(e.type === 'note' ? 'note' : 'key');
-  const el = h('div', { class: 'avatar' }, fallback);
+  const isNote = e.type === 'note';
+  const el = h('div', { class: `avatar ${isNote ? 'note' : ''}` }, icon(isNote ? 'note' : 'key'));
   el.style.setProperty('--h', String(hsh % 360)); // CSSOM is allowed under our strict CSP, style attributes are not
-  const href = e.type !== 'note' && S.data?.settings.siteIcons ? safeHref(e.url) : null;
-  if (href && href.startsWith('https://') && !/^https:\/\/[^/]*\.(local|lan|home)\b|^https:\/\/(\d+\.){3}\d+/.test(href)) {
-    const origin = new URL(href).origin;
-    const tries = [`${origin}/apple-touch-icon.png`, `${origin}/favicon.ico`];
-    // The image sits hidden inside the icon box while it loads, then replaces the key.
-    const img = h('img', { alt: '', decoding: 'async', referrerpolicy: 'no-referrer', class: 'pending' });
-    img.addEventListener('load', () => {
-      if (img.naturalWidth >= 16) { img.classList.remove('pending'); el.classList.add('has-img'); el.replaceChildren(img); }
-      else img.remove();
-    });
-    img.addEventListener('error', () => { tries.shift(); if (tries.length) img.src = tries[0]; else img.remove(); });
-    el.append(img);
-    // Start loading only when the row is on screen.
-    iconObserver().observe(el);
-    el._loadIcon = () => { img.src = tries[0]; };
-  }
+  const href = !isNote && S.data?.settings.siteIcons ? safeHref(e.url) : null;
+  if (!href || !href.startsWith('https://') || /^https:\/\/[^/]*\.(local|lan|home)\b|^https:\/\/(\d+\.){3}\d+/.test(href)) return el;
+  const origin = new URL(href).origin;
+  const show = (src) => {
+    const img = h('img', { alt: '', decoding: 'async', referrerpolicy: 'no-referrer' });
+    img.addEventListener('load', () => { el.classList.add('has-img'); el.replaceChildren(img); });
+    img.src = src;
+    el._img = img; // keep it referenced while it loads
+  };
+  const known = Icons.cached(origin);
+  if (known?.d) { show(known.d); return el; } // stored on this device: no request at all
+  if (known?.none) return el; // no icon found recently: no request
+  iconObserver().observe(el);
+  // Known address of a non-copyable icon: load just that (the browser's cache usually answers), no guessing.
+  if (known?.u) { el._loadIcon = () => show(known.u); return el; }
+  // Unknown site or a changed address: look it up once the row is on screen, then remember the result.
+  el._loadIcon = async () => {
+    const r = await Icons.resolve(origin);
+    if (r.d) show(r.d); else if (r.u) show(r.u);
+  };
   return el;
 }
 
@@ -412,6 +418,7 @@ function strengthMeter(pw) {
 function lock(reason) {
   if (S.timers.clip) clearClipboard();
   clearInterval(S.timers.totp);
+  Icons.close();
   S.vk?.fill(0);
   S.sel = null; document.body.classList.remove('selecting');
   S.vk = null; S.file = null; S.data = null; S.recoveryCode = null;
@@ -498,6 +505,7 @@ function setupScreen() {
     pw.value = ''; pw2.value = '';
     storeFile(v.file);
     Object.assign(S, { vk: v.vk, file: v.file, data, lastActivity: Date.now(), recoveryCode: v.recoveryCode });
+    await Icons.open(v.vk).catch(() => {});
     navigator.storage?.persist?.().catch(() => {});
     go('recovery');
   };
@@ -599,7 +607,7 @@ function lockScreen(file) {
       fields: [{ name: 'c', placeholder: 'ERASE' }], ok: 'Erase', danger: true,
     });
     if (r?.c === 'ERASE') {
-      [STORE, STORE_PREV, PENDING, SYNC_ON, LAST_SYNC].forEach((k) => localStorage.removeItem(k));
+      [STORE, STORE_PREV, PENDING, SYNC_ON, LAST_SYNC].forEach((k) => localStorage.removeItem(k)); Icons.erase();
       Sync.clearToken(); resetFails(); render(); toast('Vault erased from this device');
     }
   };
@@ -653,6 +661,7 @@ async function restoreFromBackup() {
     const v = await V.createVault(r.pw, data);
     storeFile(v.file);
     Object.assign(S, { vk: v.vk, file: v.file, data, lastActivity: Date.now(), recoveryCode: v.recoveryCode });
+    await Icons.open(v.vk).catch(() => {});
     go('recovery');
   } catch { toast('Wrong password for that backup', 'bad'); }
 }
@@ -1009,6 +1018,14 @@ function detailView() {
         h('button', { class: 'btn ghost danger-text', type: 'button', onClick: del }, 'Delete'))));
 }
 
+// A text area that grows with its content (up to 60% of the screen), so long notes stay readable.
+function autoGrow(ta) {
+  const fit = () => { ta.style.height = 'auto'; ta.style.height = `${Math.min(ta.scrollHeight + 2, Math.round(innerHeight * 0.6))}px`; };
+  ta.addEventListener('input', fit);
+  requestAnimationFrame(fit);
+  return ta;
+}
+
 function editView() {
   const e = S.editing;
   const isNote = e.type === 'note';
@@ -1076,7 +1093,7 @@ function editView() {
           toast('2FA key added');
         }) }, 'Scan QR'))),
       label('Folder', h('div', {}, input('folder', { list: 'folders', placeholder: 'e.g. Work' }), h('datalist', { id: 'folders' }, folders.map((f) => h('option', { value: f }))))),
-      label(isNote ? 'Note' : 'Notes', input('notes', { multiline: true, rows: isNote ? 8 : 3 })),
+      label(isNote ? 'Note' : 'Notes', autoGrow(input('notes', { multiline: true, rows: isNote ? 12 : 6, class: 'input notes-input' }))),
       label('Belongs to', ownerSel),
       h('label', { class: 'check' }, fav, h('span', {}, 'Favorite')),
       err,
@@ -1507,7 +1524,7 @@ function settingsView() {
   const eraseAll = async () => {
     const r = await modal({ title: 'Erase vault from this device?', text: 'Type ERASE to delete the vault in this browser. Google Drive and backup copies are not affected.', fields: [{ name: 'c', placeholder: 'ERASE' }], ok: 'Erase', danger: true });
     if (r?.c !== 'ERASE') return;
-    [STORE, STORE_PREV, PENDING, SYNC_ON, LAST_SYNC].forEach((k) => localStorage.removeItem(k));
+    [STORE, STORE_PREV, PENDING, SYNC_ON, LAST_SYNC].forEach((k) => localStorage.removeItem(k)); Icons.erase();
     Sync.clearToken();
     lock('Vault erased from this device');
   };
