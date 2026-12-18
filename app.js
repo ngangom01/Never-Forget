@@ -546,6 +546,21 @@ function recoveryView() {
       h('button', { class: 'btn primary block', type: 'button', onClick: done }, 'Continue')));
 }
 
+// Passkeys to offer: only this device's own passkey when it is known (one-tap sheet, no chooser),
+// otherwise all of them. `all` forces the full list ("Use another passkey").
+function passkeysToOffer(slots, all = false) {
+  const mine = P.devicePasskey();
+  const own = !all && mine && slots.find((s) => s.params.credId === mine);
+  return own ? [own] : slots;
+}
+let autoPrompted = false; // Face ID is offered automatically once per app open / return to the app
+const AUTO_PK = 'nf.autoPasskey'; // per device; on unless switched off in Settings
+const autoPasskeyOn = () => localStorage.getItem(AUTO_PK) !== '0';
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) autoPrompted = false;
+  else if (!S.vk && document.querySelector('#unlock') && !document.querySelector('.modal-back')) render(); // offer Face ID again
+});
+
 function lockScreen(file) {
   const pw = h('input', { class: 'input', type: 'password', autocomplete: 'off', placeholder: 'Master password', id: 'unlock' });
   const err = h('p', { class: 'error', 'aria-live': 'polite' });
@@ -565,7 +580,7 @@ function lockScreen(file) {
       if (twoFactor) {
         btn.textContent = 'Now confirm with your passkey…';
         let pk;
-        try { pk = await P.evaluatePasskeys(V.twoFactorSlots(file)); } catch (e2) {
+        try { pk = await P.evaluatePasskeys(passkeysToOffer(V.twoFactorSlots(file))); P.rememberDevicePasskey(pk.credId); } catch (e2) {
           err.textContent = e2.name === 'NotAllowedError' ? 'Passkey cancelled. Two-factor unlock needs both your password and your passkey.' : 'The passkey step failed. Use a device with your passkey, or your recovery key.';
           btn.disabled = false; btn.textContent = pwLabel;
           return;
@@ -582,17 +597,29 @@ function lockScreen(file) {
     }
   };
 
-  const passkeyUnlock = async () => {
+  const slots = V.passkeySlots(file);
+  const targeted = passkeysToOffer(slots).length === 1 && slots.length > 1;
+  const passkeyUnlock = async ({ all = false, auto = false } = {}) => {
     err.textContent = '';
     try {
-      const { credId, prf } = await P.evaluatePasskeys(V.passkeySlots(file));
-      onUnlocked(file, await V.unlockWithPasskey(file, credId, prf));
+      const { credId, prf, userHandle } = await P.evaluatePasskeys(passkeysToOffer(slots, all));
+      const r = await V.unlockWithPasskey(file, credId, prf);
+      P.rememberDevicePasskey(credId);
+      const slot = slots.find((s) => s.params.credId === credId);
+      if (slot && /^Never Forget \(/.test(slot.params.label || '')) P.tidyPasskeyName(userHandle, slot.params.label);
+      onUnlocked(file, r);
     } catch (e) {
-      err.textContent = e.name === 'NotAllowedError' ? 'Passkey cancelled.'
+      if (auto) return; // the automatic prompt was declined or not allowed yet: the buttons remain
+      err.textContent = e.name === 'NotAllowedError' ? (targeted && !all ? 'Passkey cancelled. Try again, or use another passkey.' : 'Passkey cancelled.')
         : e.message === 'PRF_UNSUPPORTED' ? 'This browser can\'t unlock with passkeys yet. Use your master password.'
           : e.message === 'UNKNOWN_PASSKEY' ? 'That passkey was removed from this vault.' : 'Passkey unlock failed. Use your master password.';
     }
   };
+  // Like the portfolio dashboard: Face ID appears by itself when the app opens or comes back locked.
+  if (canPasskey && !twoFactor && autoPasskeyOn() && !autoPrompted && document.visibilityState === 'visible') {
+    autoPrompted = true;
+    setTimeout(() => { if (!S.vk && document.querySelector('#unlock')) passkeyUnlock({ auto: true }); }, 350);
+  }
 
   const recover = async () => {
     const r = await modal({ title: 'Unlock with recovery key', text: 'Enter the 32-character key you saved when you created the vault. You can then set a new master password in Settings.', fields: [{ name: 'code', placeholder: 'XXXX-XXXX-XXXX-…' }], ok: 'Unlock' });
@@ -617,7 +644,8 @@ function lockScreen(file) {
   return h('main', { class: 'auth lock' },
     h('div', { class: 'auth-corner' }, themeBtn()),
     h('div', { class: 'auth-top' }, brand()),
-    canPasskey && h('button', { class: 'btn primary block big', type: 'button', onClick: passkeyUnlock }, icon('key'), ' Unlock with passkey'),
+    canPasskey && h('button', { class: 'btn primary block big', type: 'button', onClick: () => passkeyUnlock() }, icon('key'), ' Unlock with passkey'),
+    canPasskey && targeted && h('button', { class: 'link-btn center-link', type: 'button', onClick: () => passkeyUnlock({ all: true }) }, 'Use another passkey'),
     h('form', { class: 'card stack', onSubmit },
       twoFactor && h('p', { class: 'muted small' }, 'Two-factor unlock is on: enter your master password, then confirm with your passkey (Face ID or fingerprint).'),
       pw, err, btn),
@@ -1252,6 +1280,7 @@ async function scanQr(onResult) {
 }
 
 function passkeyError(e) {
+  if (e.name === 'InvalidStateError') return toast('This password app already has a Never Forget passkey. Use that one; nothing was added.');
   if (e.name === 'NotAllowedError') return toast('Passkey step cancelled');
   if (e.message === 'PRF_UNSUPPORTED') {
     return modal({ title: 'Passkey unlock not supported here', text: 'This device or browser can\'t derive encryption keys from passkeys. It works on iPhone/iPad with iOS 18.4+, Mac with macOS 15.4+ (Safari or Chrome), Android with Google Password Manager, and Chrome on Windows with Google Password Manager. If a passkey was just created, you can delete it in your password app.', ok: 'OK', cancel: null });
@@ -1262,7 +1291,7 @@ function passkeyError(e) {
 // Confirms it's really you before sensitive actions, in whichever unlock mode the vault is in.
 async function verifyIdentity(password) {
   if (V.hasPasswordSlot(S.file)) { await V.unlockWithPassword(S.file, password); return; }
-  const pk = await P.evaluatePasskeys(V.twoFactorSlots(S.file));
+  const pk = await P.evaluatePasskeys(passkeysToOffer(V.twoFactorSlots(S.file)));
   await V.unlockWithTwoFactor(S.file, password, pk.credId, pk.prf);
 }
 
@@ -1325,6 +1354,8 @@ function settingsView() {
     return el;
   };
   const lockHide = h('input', { type: 'checkbox', checked: st.lockOnHide });
+  const autoPkCb = h('input', { type: 'checkbox', checked: autoPasskeyOn() });
+  autoPkCb.addEventListener('change', () => { localStorage.setItem(AUTO_PK, autoPkCb.checked ? '1' : '0'); toast('Saved on this device'); });
   lockHide.addEventListener('change', () => { st.lockOnHide = lockHide.checked; persistSettings(); });
 
   // --- passkeys ---
@@ -1335,9 +1366,9 @@ function settingsView() {
     if (tfOn) return setupTwoFactor();
     if (!P.passkeysAvailable()) return toast('Passkeys are not available in this browser', 'bad');
     try {
-      const label = P.defaultPasskeyLabel();
-      const r = await P.registerPasskey(label);
-      S.file = V.upsertSlot(S.file, await V.makePasskeySlot(S.vk, { ...r, label }));
+      const existing = [...V.passkeySlots(S.file), ...V.twoFactorSlots(S.file)].map((x) => x.params.credId);
+      const r = await P.registerPasskey({ existingCredIds: existing });
+      S.file = V.upsertSlot(S.file, await V.makePasskeySlot(S.vk, r));
       await save();
       toast('Passkey added');
       render();
@@ -1358,9 +1389,9 @@ function settingsView() {
     if (needRepeat ? r.pw !== r.pw2 || r.pw.length < MIN_MASTER : false) return toast('Passwords do not match', 'bad');
     if (!needRepeat) { try { await V.unlockWithPassword(S.file, r.pw); } catch { return toast('Wrong master password', 'bad'); } }
     try {
-      const label = P.defaultPasskeyLabel().replace('Never Forget', 'Never Forget 2FA');
-      const reg = await P.registerPasskey(label);
-      S.file = V.upsertSlot(S.file, await V.makeTwoFactorSlot(S.vk, r.pw, { ...reg, label }));
+      const existing = [...V.passkeySlots(S.file), ...V.twoFactorSlots(S.file)].map((x) => x.params.credId);
+      const reg = await P.registerPasskey({ purpose: '2FA', existingCredIds: existing });
+      S.file = V.upsertSlot(S.file, await V.makeTwoFactorSlot(S.vk, r.pw, { ...reg, label: `2FA · ${reg.label}` }));
       await save();
       toast('Two-factor unlock is ready on this device');
       render();
@@ -1407,6 +1438,7 @@ function settingsView() {
     const ok = await modal({ title: 'Remove this passkey?', text: `"${s.params.label}" will no longer unlock the vault. You can also delete it from your password app afterwards.`, ok: 'Remove', danger: true });
     if (!ok) return;
     S.file = V.removeSlot(S.file, s.id);
+    if (P.devicePasskey() === s.params.credId) P.forgetDevicePasskey();
     await save();
     render();
   };
@@ -1595,6 +1627,7 @@ function settingsView() {
         h('label', { class: 'field' }, h('span', {}, 'Auto-lock after inactivity'), select('autoLockMin', [[1, '1 minute'], [5, '5 minutes'], [15, '15 minutes'], [30, '30 minutes'], [60, '1 hour']])),
         h('label', { class: 'field' }, h('span', {}, 'Clear clipboard after copying'), select('clipClearSec', [[15, '15 seconds'], [30, '30 seconds'], [60, '1 minute'], [0, 'Never']])),
         h('label', { class: 'check' }, lockHide, h('span', {}, 'Lock immediately when I switch apps')),
+        h('label', { class: 'check' }, autoPkCb, h('span', {}, 'Ask for Face ID / fingerprint automatically when the app opens')),
         h('button', { class: 'btn ghost block', type: 'button', onClick: changeMaster }, 'Change master password'),
         h('button', { class: 'btn ghost block', type: 'button', onClick: newRecovery }, 'Create a new recovery key'),
         h('button', { class: 'btn ghost block', type: 'button', onClick: () => go('health') }, 'Run security check')),

@@ -43,6 +43,7 @@ jobs:
           python tests/e2e_people_theme.py . out/people
           python tests/e2e_icons.py . out/icons
           python tests/e2e_security.py . out/security
+          python tests/e2e_passkey.py . out/passkey
       - name: Keep screenshots when something fails
         if: failure()
         uses: actions/upload-artifact@v4

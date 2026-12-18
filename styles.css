@@ -229,3 +229,5 @@ details.panel > .panel-body { padding: 1rem 1.1rem 1.1rem; }
 .avatar.note { background: color-mix(in srgb, var(--note) 78%, #000); }
 /* notes box in edit mode: larger, grows with the text */
 textarea.notes-input { min-height: 9rem; line-height: 1.45; }
+
+.center-link { display: block; margin: -.3rem auto 0; }
