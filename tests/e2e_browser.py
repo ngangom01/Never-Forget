@@ -15,6 +15,7 @@ srv = subprocess.Popen([sys.executable, '-m', 'http.server', '8765', '-d', root]
 time.sleep(1)
 BASE = 'http://localhost:8765/'
 DRIVE = {'file': None}
+AUTH_PROMPTS = []
 errors = []
 MP = 'Tangerine-Orbit-Velvet-42'
 CORS = {'access-control-allow-origin': '*', 'access-control-allow-headers': 'authorization,content-type', 'access-control-allow-methods': 'GET,POST,PATCH,OPTIONS'}
@@ -26,6 +27,7 @@ def google(route):
         return route.fulfill(status=204, headers=CORS)
     if u.netloc == 'accounts.google.com':
         q = parse_qs(u.query)
+        AUTH_PROMPTS.append(q.get('prompt', [''])[0])
         state = q['state'][0]
         if q['response_type'][0] == 'code':
             loc = f'{BASE}?code=4/PI-TEST-CODE&state={state}'
@@ -160,6 +162,22 @@ try:
         B.click('[aria-label="Back"]'); B.click('[aria-label="Lock now"]')
         B.click('text=Use recovery key'); B.fill('.modal input', code.lower()); B.click('.modal button[type=submit]')
         B.wait_for_selector('text=Netflix')
+
+        # expired Google sign-in (after 1 hour): renewed silently when the locked app is opened again
+        B.click('[aria-label="Lock now"]'); B.wait_for_selector('#unlock')
+        B.evaluate("localStorage.setItem('nf.gtoken', JSON.stringify({access: 'tok123', exp: 1})); sessionStorage.removeItem('nf.silentAt')")
+        n_auth = len(AUTH_PROMPTS)
+        B.reload(); B.wait_for_selector('#unlock'); time.sleep(1)
+        assert AUTH_PROMPTS[n_auth:] == ['none'], AUTH_PROMPTS[n_auth:]  # one silent renewal, no visible sign-in
+        unlock_pw(B, NEW); B.wait_for_selector('text=Netflix')
+        B.wait_for_selector('.sync-line:has-text("Synced")')
+        # "Sync now" with an expired sign-in reconnects instead of doing nothing
+        B.evaluate("localStorage.setItem('nf.gtoken', JSON.stringify({access: 'tok123', exp: 1})); sessionStorage.removeItem('nf.silentAt')")
+        n_auth = len(AUTH_PROMPTS)
+        open_settings(B); B.click('button:text-is("Sync now")'); B.wait_for_selector('#unlock')
+        assert AUTH_PROMPTS[n_auth:] == ['none'], AUTH_PROMPTS[n_auth:]
+        unlock_pw(B, NEW); B.wait_for_selector('text=Netflix')
+        B.wait_for_selector('.sync-line:has-text("Synced")')
 
         # Pi code flow
         open_settings(A); A.click('text=Get a connection code for the Pi')

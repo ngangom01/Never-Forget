@@ -190,9 +190,31 @@ function ago(ts) {
   return d < 30 ? `${d} day${d === 1 ? '' : 's'} ago` : fmtDate(ts);
 }
 
-async function syncNow() {
+// Google's sign-in for web apps lasts 1 hour. It is renewed with a quick redirect to Google that needs no
+// input while you are still signed in there ("silent"). That redirect reloads the page, so it runs while the
+// vault is locked: when the app opens or you come back to it. Only if Google asks for input is a visible
+// sign-in needed (tap "Reconnect Google").
+const SILENT_AT = 'nf.silentAt';
+const SILENT_FAILED = /interaction_required|login_required|consent_required|account_selection_required/;
+function canSilentRenew() {
+  return syncOn() && navigator.onLine && Date.now() - parseInt(sessionStorage.getItem(SILENT_AT) || '0', 10) > 5 * 60000;
+}
+function renewGoogle({ interactive = false } = {}) {
+  if (!interactive && canSilentRenew() && !SILENT_FAILED.test(S.sync.error || '')) {
+    sessionStorage.setItem(SILENT_AT, String(Date.now()));
+    Sync.startAuth('sync', { silent: true });
+  } else {
+    Sync.startAuth('sync');
+  }
+}
+
+async function syncNow({ manual = false } = {}) {
   if (!syncOn() || !S.vk) return;
-  if (!Sync.token()) return setSync('auth');
+  if (!Sync.token()) {
+    setSync('auth', S.sync.error);
+    if (manual) renewGoogle(); // "Sync now" / tapping the status line reconnects instead of doing nothing
+    return;
+  }
   if (!navigator.onLine) return setSync('offline');
   setSync('syncing');
   try {
@@ -217,6 +239,7 @@ async function syncNow() {
       Sync.account().then((a) => { if (a.email) { localStorage.setItem(SYNC_ACCOUNT, JSON.stringify(a)); document.querySelectorAll('[data-sync-account]').forEach((el) => el.replaceChildren(syncAccountText())); } }).catch(() => {});
     }
     setSync('ok');
+    if (manual) toast('Synced');
     if (['list', 'detail'].includes(S.view) && !document.querySelector('.modal-back') && !document.activeElement?.matches('input,textarea')) render();
   } catch (e) {
     setSync(e instanceof Sync.AuthError ? 'auth' : 'offline', String(e.message || e));
@@ -669,7 +692,11 @@ function lockScreen(file) {
     }
   };
   // Like the portfolio dashboard: Face ID appears by itself when the app opens or comes back locked.
-  if (canPasskey && !twoFactor && autoPasskeyOn() && !autoPrompted && document.visibilityState === 'visible') {
+  if (!autoPrompted && document.visibilityState === 'visible' && !Sync.token() && canSilentRenew()) {
+    // Coming back after the 1-hour Google sign-in ran out: renew it first (silently), then Face ID.
+    autoPrompted = true;
+    setTimeout(() => { if (!S.vk && document.querySelector('#unlock')) renewGoogle(); }, 150);
+  } else if (canPasskey && !twoFactor && autoPasskeyOn() && !autoPrompted && document.visibilityState === 'visible') {
     autoPrompted = true;
     setTimeout(() => { if (!S.vk && document.querySelector('#unlock')) passkeyUnlock({ auto: true }); }, 350);
   }
@@ -1007,7 +1034,7 @@ function listView() {
     ] }),
     h('div', { class: 'content' },
       ownerEl, search, chipsEl,
-      syncOn() && h('button', { class: 'sync-line', type: 'button', 'data-sync-status': '', onClick: () => (S.sync.status === 'auth' ? Sync.startAuth('sync') : go('settings')) }, syncStatusText()),
+      syncOn() && h('button', { class: 'sync-line', type: 'button', 'data-sync-status': '', onClick: () => (S.sync.status === 'auth' ? renewGoogle() : go('settings')) }, syncStatusText()),
       !pkCount && P.passkeysAvailable() && entries.length > 0 && h('button', { class: 'banner', type: 'button', onClick: () => go('settings') }, 'Unlock faster with Face ID or fingerprint: add a passkey.'),
       Sync.configured() && !syncOn() && entries.length > 0 && h('button', { class: 'banner warn', type: 'button', onClick: () => go('settings') }, 'This vault only lives on this device. Turn on sync to keep it on all your devices.'),
       !Sync.configured() && entries.length > 0 && Date.now() - (st.lastBackupAt || 0) > 30 * 86400000 && h('button', { class: 'banner warn', type: 'button', onClick: () => go('settings') }, 'Download an encrypted backup of your vault.'),
@@ -1700,9 +1727,9 @@ function settingsView() {
             devicesList(),
             h('p', { class: 'small', 'data-sync-status': '' }, syncStatusText() || 'On'),
             h('p', { class: 'muted small' }, 'Sync runs by itself: when you unlock, a moment after every change, every 5 minutes while the app is open, and when you come back online. "Sync now" is only needed to force it. Your double-encrypted vault sits in a hidden app folder in this Google account\'s Drive; Google can\'t read it.'),
-            S.sync.status === 'auth' && h('button', { class: 'btn primary block', type: 'button', onClick: () => Sync.startAuth('sync') }, 'Reconnect Google'),
+            S.sync.status === 'auth' && h('button', { class: 'btn primary block', type: 'button', onClick: () => renewGoogle({ interactive: SILENT_FAILED.test(S.sync.error || '') }) }, 'Reconnect Google'),
             S.sync.status === 'conflict' && h('button', { class: 'btn ghost block danger-text', type: 'button', onClick: resolveConflict }, 'Replace the vault in Google Drive'),
-            h('button', { class: 'btn ghost block', type: 'button', onClick: syncNow }, 'Sync now'),
+            h('button', { class: 'btn ghost block', type: 'button', onClick: () => syncNow({ manual: true }) }, 'Sync now'),
             h('button', { class: 'btn ghost block', type: 'button', onClick: disableSync }, 'Turn off sync on this device'),
           ] : [
             h('p', { class: 'muted small' }, 'Keep this vault up to date on your iPhone, iPad, Pixel, Mac and PC automatically. It is double-encrypted before upload.'),
@@ -1796,8 +1823,8 @@ async function boot() {
   } else if (ret?.purpose === 'sync') {
     if (ret.ok) { localStorage.setItem(SYNC_ON, '1'); localStorage.removeItem(SYNC_ACCOUNT); }
     else S.sync = { status: 'auth', error: ret.error };
-  } else if (!ret && syncOn() && loadFile() && !Sync.token() && navigator.onLine) {
-    Sync.startAuth('sync', { silent: true }); // returns here within a second if you're still signed in to Google
+  } else if (!ret && loadFile() && !Sync.token() && canSilentRenew()) {
+    renewGoogle(); // silent: returns here within a second if you're still signed in to Google
     return;
   }
   render();
