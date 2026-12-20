@@ -50,9 +50,23 @@ try:
         assert len(cdp.send('WebAuthn.getCredentials', {'authenticatorId': auth})['credentials']) == 1
         assert pg.locator('.item small:has-text("Added")').count() == 1
 
-        # opening the app asks for the passkey by itself and unlocks
+        # opening the app asks for the passkey by itself and unlocks, with exactly one passkey request
+        sign = lambda: cdp.send('WebAuthn.getCredentials', {'authenticatorId': auth})['credentials'][0]['signCount']
+        before = sign()
         pg.reload()
-        pg.wait_for_selector('.segmented', timeout=10000)
+        pg.wait_for_selector('.segmented', timeout=10000); pg.wait_for_timeout(2000)
+        assert sign() - before == 1, f'passkey asked {sign() - before} times'
+
+        # a brief "away" moment (like iOS showing the Face ID sheet) does not trigger a second prompt,
+        # while a real return to the app (longer than 1.5 s away) does
+        hide = "Object.defineProperty(document, 'hidden', {value: %s, configurable: true}); Object.defineProperty(document, 'visibilityState', {value: '%s', configurable: true}); document.dispatchEvent(new Event('visibilitychange'))"
+        pg.click('[aria-label="Lock now"]'); pg.wait_for_selector('#unlock')
+        before = sign()
+        pg.evaluate(hide % ('true', 'hidden')); pg.wait_for_timeout(300); pg.evaluate(hide % ('false', 'visible')); pg.wait_for_timeout(1500)
+        assert sign() == before and pg.locator('#unlock').count() == 1, 'blip must not prompt'
+        pg.evaluate(hide % ('true', 'hidden')); pg.wait_for_timeout(1700); pg.evaluate(hide % ('false', 'visible'))
+        pg.wait_for_selector('.segmented', timeout=10000); pg.wait_for_timeout(1500)
+        assert sign() - before == 1, f'real return: passkey asked {sign() - before} times'
 
         # locking by hand does not pop the prompt straight back up
         pg.click('[aria-label="Lock now"]'); pg.wait_for_selector('#unlock'); pg.wait_for_timeout(1500)

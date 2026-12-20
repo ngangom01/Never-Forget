@@ -632,9 +632,15 @@ function passkeysToOffer(slots, all = false) {
 let autoPrompted = false; // Face ID is offered automatically once per app open / return to the app
 const AUTO_PK = 'nf.autoPasskey'; // per device; on unless switched off in Settings
 const autoPasskeyOn = () => localStorage.getItem(AUTO_PK) !== '0';
+// The Face ID / passkey sheet itself makes iOS report the page as hidden for a moment. Those moments must not
+// count as "coming back to the app", or the prompt would be shown a second time.
+let pkBusy = false, pkEndedAt = 0, hiddenSince = 0;
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) autoPrompted = false;
-  else if (!S.vk && document.querySelector('#unlock') && !document.querySelector('.modal-back')) render(); // offer Face ID again
+  if (document.hidden) { hiddenSince = Date.now(); return; }
+  const realReturn = !pkBusy && Date.now() - pkEndedAt > 2500 && Date.now() - hiddenSince > 1500;
+  if (!realReturn) return;
+  autoPrompted = false;
+  if (!S.vk && document.querySelector('#unlock') && !document.querySelector('.modal-back')) render(); // offer Face ID again
 });
 
 function lockScreen(file) {
@@ -676,19 +682,24 @@ function lockScreen(file) {
   const slots = V.passkeySlots(file);
   const targeted = passkeysToOffer(slots).length === 1 && slots.length > 1;
   const passkeyUnlock = async ({ all = false, auto = false } = {}) => {
+    if (pkBusy) return; // one passkey request at a time
+    pkBusy = true;
     err.textContent = '';
     try {
       const { credId, prf, userHandle } = await P.evaluatePasskeys(passkeysToOffer(slots, all));
       const r = await V.unlockWithPasskey(file, credId, prf);
       P.rememberDevicePasskey(credId);
       const slot = slots.find((s) => s.params.credId === credId);
-      if (slot && /^Never Forget \(/.test(slot.params.label || '')) P.tidyPasskeyName(userHandle, slot.params.label);
+      if (slot && /^Never Forget \(/.test(slot.params.label || '')) P.tidyPasskeyName(userHandle, slot.params.label, credId);
       onUnlocked(file, r);
     } catch (e) {
       if (auto) return; // the automatic prompt was declined or not allowed yet: the buttons remain
       err.textContent = e.name === 'NotAllowedError' ? (targeted && !all ? 'Passkey cancelled. Try again, or use another passkey.' : 'Passkey cancelled.')
         : e.message === 'PRF_UNSUPPORTED' ? 'This browser can\'t unlock with passkeys yet. Use your master password.'
           : e.message === 'UNKNOWN_PASSKEY' ? 'That passkey was removed from this vault.' : 'Passkey unlock failed. Use your master password.';
+    } finally {
+      pkBusy = false;
+      pkEndedAt = Date.now();
     }
   };
   // Like the portfolio dashboard: Face ID appears by itself when the app opens or comes back locked.

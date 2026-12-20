@@ -102,9 +102,14 @@ export async function evaluatePasskeys(slots) {
 // Passkeys made by older versions were named "Never Forget (Apple Passwords, added on iPhone)".
 // Where the browser supports the WebAuthn Signal API, the name in the password app is updated to the
 // short style. Unsupported browsers simply keep the old name.
-export function tidyPasskeyName(userHandle, slotLabel = '') {
+// Done only once per passkey: iOS shows a "Passkey Updated" notice every time a name is sent.
+const TIDIED = 'nf.pk.tidied';
+export function tidyPasskeyName(userHandle, slotLabel = '', credId = '') {
   try {
     if (!userHandle || typeof PublicKeyCredential.signalCurrentUserDetails !== 'function') return;
+    const done = JSON.parse(localStorage.getItem(TIDIED) || '[]');
+    if (credId && done.includes(credId)) return;
+    if (credId) localStorage.setItem(TIDIED, JSON.stringify([...done, credId]));
     const device = (slotLabel.match(/added on (\w+)/i) || [])[1] || deviceName();
     const purpose = /2FA/.test(slotLabel) ? ' 2FA' : '';
     const name = `${APP}${purpose} · ${device}`;
