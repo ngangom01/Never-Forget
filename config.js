@@ -3,5 +3,10 @@
 // Leave empty to run without cloud sync.
 export const GOOGLE_CLIENT_ID = '430101064215-eut4f8poo02dfccclu2bkdlunpqk8k6i.apps.googleusercontent.com';
 
-// Must exactly match the "Authorized redirect URI" registered for the client ID.
-export const APP_URL = 'https://ngangom01.github.io/Never-Forget/';
+// The app's own address. Each must exactly match an "Authorized redirect URI" registered for the client ID.
+// The vault lives at vault.ngangom.org.uk (its own origin, apart from the other GitHub Pages projects);
+// the GitHub address is kept only while devices move over.
+export const HOME = 'https://vault.ngangom.org.uk/';
+const KNOWN = { 'vault.ngangom.org.uk': HOME, 'ngangom01.github.io': 'https://ngangom01.github.io/Never-Forget/' };
+export const APP_URL = KNOWN[location.hostname] || HOME;
+export const OLD_ADDRESS = location.hostname === 'ngangom01.github.io';

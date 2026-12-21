@@ -4,6 +4,7 @@ import * as P from './passkey.js';
 import * as Sync from './sync.js';
 import * as Icons from './icons.js';
 import { VERSION, COMMIT, BUILT, REPO } from './version.js';
+import { HOME, OLD_ADDRESS } from './config.js';
 
 const STORE = 'nf.vault';
 const STORE_PREV = 'nf.vault.prev';
@@ -624,7 +625,10 @@ function recoveryView() {
 
 // Passkeys to offer: only this device's own passkey when it is known (one-tap sheet, no chooser),
 // otherwise all of them. `all` forces the full list ("Use another passkey").
+// Passkeys only work at the address they were made for; offer only those.
+const hereSlots = (slots) => slots.filter((s) => V.slotRp(s) === location.hostname);
 function passkeysToOffer(slots, all = false) {
+  slots = hereSlots(slots);
   const mine = P.devicePasskey();
   const own = !all && mine && slots.find((s) => s.params.credId === mine);
   return own ? [own] : slots;
@@ -643,13 +647,32 @@ document.addEventListener('visibilitychange', () => {
   if (!S.vk && document.querySelector('#unlock') && !document.querySelector('.modal-back')) render(); // offer Face ID again
 });
 
+// Shown at the old GitHub address while devices move to the vault's own address.
+async function movingInfo() {
+  const host = HOME.replace(/^https:\/\/|\/$/g, '');
+  const tf = V.requiresTwoFactor(S.file);
+  const ok = await modal({
+    title: `Moving to ${host}`,
+    text: `The vault now has its own web address, separate from other projects. Your items come along through Google Drive sync.\n\n`
+      + `1. Make sure this device shows "Synced".\n`
+      + (tf ? `2. Two-factor unlock is on, and its passkeys only work at this old address. Turn it off in Settings first (you can turn it on again at the new address), or keep your recovery key ready.\n` : `2. Keep your master password (or recovery key) ready: passkeys belong to an address, so Face ID is set up again there.\n`)
+      + `3. Open ${host}, add it to the Home Screen, turn on sync with the same Google account and unlock.\n`
+      + `4. There: Settings → Passkeys → add a passkey, and remove the ones marked "Old address".\n`
+      + `5. Then delete this old app from the Home Screen.`,
+    ok: `Open ${host}`,
+  });
+  if (ok) window.open(HOME, '_blank', 'noopener');
+}
+
 function lockScreen(file) {
   const pw = h('input', { class: 'input', type: 'password', autocomplete: 'off', placeholder: 'Master password', id: 'unlock' });
   const err = h('p', { class: 'error', 'aria-live': 'polite' });
   const twoFactor = V.requiresTwoFactor(file);
   const pwLabel = twoFactor ? 'Unlock (password + passkey)' : 'Unlock with password';
-  const btn = h('button', { class: `btn ${V.passkeySlots(file).length ? 'ghost' : 'primary'} block`, type: 'submit' }, pwLabel);
-  const canPasskey = V.passkeySlots(file).length > 0 && P.passkeysAvailable();
+  const canPasskey = hereSlots(V.passkeySlots(file)).length > 0 && P.passkeysAvailable();
+  const btn = h('button', { class: `btn ${canPasskey ? 'ghost' : 'primary'} block`, type: 'submit' }, pwLabel);
+  // 2FA set up only at another address (e.g. before the move): its passkeys can't be used here.
+  const twoFactorElsewhere = twoFactor && !hereSlots(V.twoFactorSlots(file)).length;
 
   const onSubmit = async (e) => {
     e.preventDefault();
@@ -738,7 +761,8 @@ function lockScreen(file) {
     canPasskey && h('button', { class: 'btn primary block big', type: 'button', onClick: () => passkeyUnlock() }, icon('key'), ' Unlock with passkey'),
     canPasskey && targeted && h('button', { class: 'link-btn center-link', type: 'button', onClick: () => passkeyUnlock({ all: true }) }, 'Use another passkey'),
     h('form', { class: 'card stack', onSubmit },
-      twoFactor && h('p', { class: 'muted small' }, 'Two-factor unlock is on: enter your master password, then confirm with your passkey (Face ID or fingerprint).'),
+      twoFactorElsewhere ? h('p', { class: 'banner warn small' }, `Two-factor unlock was set up at ${V.slotRp(V.twoFactorSlots(file)[0])}, and those passkeys don't work at this address. Unlock with your recovery key below, then set up 2FA again in Settings.`)
+        : twoFactor && h('p', { class: 'muted small' }, 'Two-factor unlock is on: enter your master password, then confirm with your passkey (Face ID or fingerprint).'),
       pw, err, btn),
     h('div', { class: 'row center wrap' },
       h('button', { class: 'btn ghost', type: 'button', onClick: recover }, 'Use recovery key'),
@@ -1033,7 +1057,7 @@ function listView() {
   search.addEventListener('input', () => { S.query = search.value; drawList(); drawSel(); });
 
   const hc = healthCounts();
-  const pkCount = V.passkeySlots(S.file).length;
+  const pkCount = hereSlots(V.passkeySlots(S.file)).length;
   drawOwners(); drawChips(); drawList(); drawSel();
 
   return h('div', { class: 'screen' },
@@ -1046,6 +1070,7 @@ function listView() {
     h('div', { class: 'content' },
       ownerEl, search, chipsEl,
       syncOn() && h('button', { class: 'sync-line', type: 'button', 'data-sync-status': '', onClick: () => (S.sync.status === 'auth' ? renewGoogle() : go('settings')) }, syncStatusText()),
+      OLD_ADDRESS && h('button', { class: 'banner warn', type: 'button', onClick: movingInfo }, `Never Forget has a new, safer address: ${HOME.replace(/^https:\/\/|\/$/g, '')}. Tap for the steps.`),
       !pkCount && P.passkeysAvailable() && entries.length > 0 && h('button', { class: 'banner', type: 'button', onClick: () => go('settings') }, 'Unlock faster with Face ID or fingerprint: add a passkey.'),
       Sync.configured() && !syncOn() && entries.length > 0 && h('button', { class: 'banner warn', type: 'button', onClick: () => go('settings') }, 'This vault only lives on this device. Turn on sync to keep it on all your devices.'),
       !Sync.configured() && entries.length > 0 && Date.now() - (st.lastBackupAt || 0) > 30 * 86400000 && h('button', { class: 'banner warn', type: 'button', onClick: () => go('settings') }, 'Download an encrypted backup of your vault.'),
@@ -1716,7 +1741,7 @@ function settingsView() {
         h('p', { class: 'muted small' }, 'Unlock with Face ID, Touch ID or your fingerprint. Add one passkey from an Apple device (syncs to your iPhone, iPad and Mac) and one from Chrome or your Pixel (syncs through Google to your Pixel and PC).'),
         pks.length ? h('div', { class: 'list' }, pks.map((s) => h('div', { class: 'item' },
           h('div', { class: 'item-main static' }, h('div', { class: 'avatar key' }, icon('key')),
-            h('div', { class: 'item-text' }, h('strong', {}, s.params.label), h('small', {}, `Added ${fmtDate(s.params.created)}`))),
+            h('div', { class: 'item-text' }, h('strong', {}, s.params.label), h('small', {}, V.slotRp(s) === location.hostname ? `Added ${fmtDate(s.params.created)}` : `Old address (${V.slotRp(s)}): doesn't work here, safe to remove`))),
           h('button', { class: 'btn ghost danger-text', type: 'button', onClick: () => removePasskey(s) }, 'Remove')))) : h('p', { class: 'small' }, 'No passkeys yet.'),
         !tfOn && h('button', { class: 'btn primary block', type: 'button', onClick: addPasskey }, 'Add a passkey on this device'),
         tfOn && h('p', { class: 'small' }, 'Two-factor unlock is on, so passkeys are used together with your password (below).')),
@@ -1729,7 +1754,7 @@ function settingsView() {
             h('div', { class: 'item-text' }, h('strong', {}, t.params.label), h('small', {}, `Added ${fmtDate(t.params.created)}`))),
           h('button', { class: 'btn ghost danger-text', type: 'button', onClick: () => removeTwoFactor(t) }, 'Remove')))),
         h('button', { class: 'btn ghost block', type: 'button', onClick: setupTwoFactor }, tfs.length ? 'Set up 2FA on this device too' : 'Set up 2FA on this device'),
-        !tfOn && tfs.length > 0 && h('button', { class: 'btn primary block', type: 'button', onClick: turnOnTwoFactor }, 'Turn on two-factor unlock'),
+        !tfOn && hereSlots(tfs).length > 0 && h('button', { class: 'btn primary block', type: 'button', onClick: turnOnTwoFactor }, 'Turn on two-factor unlock'),
         tfOn && h('button', { class: 'btn ghost block', type: 'button', onClick: turnOffTwoFactor }, 'Turn off two-factor unlock')),
       panel('Sync across devices',
         !Sync.configured() ? h('p', { class: 'muted small' }, 'Sync is not set up yet: add your Google Client ID to config.js (see SETUP.md).')
@@ -1817,7 +1842,7 @@ async function boot() {
     const code = ret.code;
     await modal({
       title: 'Raspberry Pi connection code',
-      text: `In Home Assistant open Settings → Add-ons → Never Forget Backup → Configuration, paste this into "auth_code", save and restart the add-on within 10 minutes:\n\n${code}`,
+      text: `In Home Assistant open Settings → Apps → Never Forget Backup → Configuration. Within 10 minutes, paste this into "auth_code", check that "app_url" is ${Sync.redirectUri()}, then save and restart the app:\n\n${code}`,
       ok: 'Copy code', cancel: 'Close',
     }).then((ok) => ok && copy(code, 'Code'));
     return;

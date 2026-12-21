@@ -10,7 +10,7 @@ A personal, LastPass-style password manager that runs on iPhone, iPad, Pixel, Ma
 - **2FA**: optional two-factor unlock (master password + passkey together), plus built-in authenticator codes for your websites, added by scanning the QR code with the camera or from a screenshot
 - Password generator, security check, LastPass/Bitwarden/Chrome CSV import
 
-App: **https://ngangom01.github.io/Never-Forget/** · First-time setup: **[SETUP.md](SETUP.md)**
+App: **https://vault.ngangom.org.uk/** (its own origin) · First-time setup: **[SETUP.md](SETUP.md)**
 
 ## How your data is protected
 

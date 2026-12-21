@@ -77,7 +77,7 @@ export async function registerPasskey({ purpose = '', existingCredIds = [] } = {
   }
   rememberDevicePasskey(credId);
   const provider = providerFrom(cred);
-  return { credId, prfSalt: b64.to(prfSalt), prf: new Uint8Array(prf), label: provider ? `${device} · ${provider}` : `Added on ${device}` };
+  return { credId, prfSalt: b64.to(prfSalt), prf: new Uint8Array(prf), rpId: location.hostname, label: provider ? `${device} · ${provider}` : `Added on ${device}` };
 }
 
 export async function evaluatePasskeys(slots) {

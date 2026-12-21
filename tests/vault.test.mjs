@@ -62,4 +62,13 @@ await assert.rejects(V.unlockWithTwoFactor(tf, 'wrong-password', 'tfcred_ZZZZZZZ
 await assert.rejects(V.unlockWithTwoFactor(tf, 'Lantern-Quiet-Harbor-27', 'tfcred_ZZZZZZZZZZZZZZZZZZZZZZ', new Uint8Array(32)), /WRONG_KEY/);
 assert.deepEqual((await V.unlockWithTwoFactor(tf, 'Lantern-Quiet-Harbor-27', 'tfcred_ZZZZZZZZZZZZZZZZZZZZZZ', prf2.slice())).data, data);
 assert.deepEqual((await V.unlockWithRecovery(tf, recoveryCode)).data, data);
+// passkeys remember their address; older ones count as the GitHub address, and the address can't be edited
+const prf3 = crypto.getRandomValues(new Uint8Array(32));
+const newPk = await V.makePasskeySlot(vk, { credId: 'cred_NEWHOST_xyzxyzxyzxyzxyz', prfSalt: b64.to(new Uint8Array(32)), label: 'iPhone', prf: prf3.slice(), rpId: 'vault.ngangom.org.uk' });
+assert.equal(V.slotRp(newPk), 'vault.ngangom.org.uk');
+assert.equal(V.slotRp(f2.slots.find((s) => s.type === 'passkey')), 'ngangom01.github.io');
+const fRp = V.upsertSlot(file, newPk);
+assert.deepEqual((await V.unlockWithPasskey(fRp, 'cred_NEWHOST_xyzxyzxyzxyzxyz', prf3.slice())).data, data);
+const tampered = structuredClone(fRp); tampered.slots.find((s) => s.id === newPk.id).params.rpId = 'evil.example';
+await assert.rejects(V.unlockWithPasskey(tampered, 'cred_NEWHOST_xyzxyzxyzxyzxyz', prf3.slice()));
 console.log('All vault v2 tests passed');

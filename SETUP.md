@@ -3,7 +3,7 @@
 ## 1. Turn on hosting
 GitHub repo → **Settings → Pages** → Source: **GitHub Actions**. Every push to `main` then runs all tests and publishes
 the app only if they pass, stamped with its commit (see Settings → About in the app).
-The app appears at `https://ngangom01.github.io/Never-Forget/` after a minute.
+The app appears at `https://vault.ngangom.org.uk/` after a minute (see *Own address* below).
 
 Protect the GitHub account with a **passkey or 2FA**: whoever controls the repo controls the app code.
 Then repo **Settings → Rules → Rulesets → New branch ruleset**: name *Protect main*, enforcement *Active*, target *Default branch*,
@@ -17,10 +17,28 @@ tick **Restrict deletions** and **Block force pushes** → Create.
    The only scope used (`drive.appdata`) is non-sensitive, so Google needs no review, and publishing stops sign-ins from expiring every 7 days.
 5. **Data access → Add or remove scopes** → tick `https://www.googleapis.com/auth/drive.appdata` → Save.
 6. **Clients → Create client → Web application**
-   - Authorized JavaScript origins: `https://ngangom01.github.io`
-   - Authorized redirect URIs: `https://ngangom01.github.io/Never-Forget/`
+   - Authorized JavaScript origins: `https://vault.ngangom.org.uk`
+   - Authorized redirect URIs: `https://vault.ngangom.org.uk/`
+   (While devices move over, keep `https://ngangom01.github.io` and `https://ngangom01.github.io/Never-Forget/` too, then delete them.)
 7. Copy the **Client ID** into `config.js` (`GOOGLE_CLIENT_ID = '…apps.googleusercontent.com'`). It is public and safe to commit.
    Keep the **Client secret** private: it goes only into the Home Assistant add-on (step 5).
+
+## Own address (vault.ngangom.org.uk)
+The vault has its own origin, so no other site or project can read its storage or use its passkeys
+(all `ngangom01.github.io/...` projects share one origin). Order matters: DNS first, then GitHub.
+1. **GitHub → your profile Settings → Pages → Add a verified domain** → `ngangom.org.uk`. Add the TXT record it shows in
+   Cloudflare (DNS → Records), then **Verify**. This stops anyone else's GitHub repo from claiming your subdomains.
+2. **Cloudflare → ngangom.org.uk → DNS → Records → Add record**: type `CNAME`, name `vault`, target `ngangom01.github.io`,
+   proxy status **DNS only** (grey cloud). Then **DNS → Settings → DNSSEC → Enable**. Optional: CAA record, name `vault`,
+   tag *Only allow specific hostnames*, value `letsencrypt.org`.
+3. **Never-Forget repo → Settings → Pages → Custom domain**: `vault.ngangom.org.uk` → Save. Wait for the DNS check, then tick
+   **Enforce HTTPS** (the certificate can take up to an hour). The old address now forwards here.
+4. **Google Cloud → Clients → Never Forget**: add the new origin and redirect URI (step 2.6). **Branding**: home page
+   `https://vault.ngangom.org.uk/`, privacy policy `https://vault.ngangom.org.uk/privacy.html`, authorized domain `ngangom.org.uk`
+   (Google may ask you to verify it in Search Console: add the TXT record it gives in Cloudflare).
+5. On each device: the old app shows a banner with the steps. Passkeys belong to an address, so add Face ID again at the new address
+   and remove the ones marked *Old address*. If two-factor unlock is on, turn it off at the old address first (or use the recovery key).
+6. Pi add-on: nothing to do; it keeps working. Only when you get a new connection code, set `app_url` to `https://vault.ngangom.org.uk/`.
 
 ## 3. First device (e.g. iPhone)
 1. Open the app in Safari → Share → **Add to Home Screen**, then open it from the home screen.

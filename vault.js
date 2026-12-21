@@ -122,15 +122,16 @@ export async function makeRecoverySlot(vk, code) {
   return wrapInto({ id: 'recovery', type: 'recovery', params: { kdf: 'hkdf' } }, await hkdf(recoveryBytes(code), 'nf-recovery-kek'), vk);
 }
 
-export async function makePasskeySlot(vk, { credId, prfSalt, label, prf }) {
-  const slot = { id: `pk-${credId.slice(0, 22)}`, type: 'passkey', params: { credId, prfSalt, label, created: Date.now() } };
+// rpId: the web address the passkey belongs to (passkeys only work there). Bound into the slot like every parameter.
+export async function makePasskeySlot(vk, { credId, prfSalt, label, prf, rpId }) {
+  const slot = { id: `pk-${credId.slice(0, 22)}`, type: 'passkey', params: { credId, prfSalt, label, created: Date.now(), ...(rpId ? { rpId } : {}) } };
   return wrapInto(slot, await hkdf(prf, 'nf-passkey-kek'), vk);
 }
 
 // Two-factor slot: needs BOTH the master password and a specific passkey.
 // KEK = HKDF(Argon2id(password) || PRF(passkey)); neither factor alone can unwrap the vault key.
-export async function makeTwoFactorSlot(vk, password, { credId, prfSalt, label, prf }, argon = ARGON) {
-  const params = { kdf: 'argon2id', ...argon, salt: b64.to(rnd(16)), credId, prfSalt, label, created: Date.now() };
+export async function makeTwoFactorSlot(vk, password, { credId, prfSalt, label, prf, rpId }, argon = ARGON) {
+  const params = { kdf: 'argon2id', ...argon, salt: b64.to(rnd(16)), credId, prfSalt, label, created: Date.now(), ...(rpId ? { rpId } : {}) };
   const slot = { id: `tf-${credId.slice(0, 22)}`, type: 'twofactor', params };
   const pk = await passwordKek(password, params);
   const kek = await hkdf(concat(pk, prf), 'nf-2fa-kek');
@@ -157,6 +158,9 @@ export const passkeySlots = (file) => activeSlots(file, 'passkey');
 export const twoFactorSlots = (file) => activeSlots(file, 'twofactor');
 export const hasPasswordSlot = (file) => activeSlots(file, 'password').length > 0;
 // Two-factor mode: no single-factor (password-only or passkey-only) way in, apart from the offline recovery key.
+// Passkeys made before the move to vault.ngangom.org.uk carry no rpId: they belong to the old GitHub address.
+export const LEGACY_RP = 'ngangom01.github.io';
+export const slotRp = (s) => s.params.rpId || LEGACY_RP;
 export const requiresTwoFactor = (file) => !hasPasswordSlot(file) && !passkeySlots(file).length && twoFactorSlots(file).length > 0;
 
 async function finish(file, vk) {
