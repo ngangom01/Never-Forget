@@ -238,3 +238,32 @@ textarea.notes-input { min-height: 9rem; line-height: 1.45; }
 .item.device .item-main { padding: .55rem .1rem; }
 .item.device .tag.owner { margin-left: .4rem; vertical-align: 2px; }
 .item.device.stale .item-text { opacity: .6; }
+
+/* Desktop backdrop: cyber-security artwork in the empty space either side of the app column.
+   The SVGs are white-on-transparent masks, painted with a theme gradient, so one file serves both themes. */
+@media (min-width: 1100px) {
+  :root { --art-a: rgb(229 72 77 / .55); --art-b: rgb(127 167 217 / .5); --art-glow: rgb(255 255 255 / .55); --gutter: calc((100vw - 720px) / 2); }
+  :root[data-theme="light"] { --art-a: rgb(200 40 46 / .45); --art-b: rgb(61 106 158 / .48); --art-glow: rgb(21 24 33 / .45); }
+  body::before, body::after {
+    content: ""; position: fixed; top: 0; bottom: 0; width: var(--gutter); z-index: -1; pointer-events: none;
+    background: linear-gradient(100deg, transparent 40%, var(--art-glow) 50%, transparent 60%) 0 0 / 300% 100% no-repeat,
+                linear-gradient(160deg, var(--art-a), var(--art-b));
+    -webkit-mask: var(--art) center / contain no-repeat; mask: var(--art) center / contain no-repeat;
+    animation: art-scan 14s linear infinite;
+  }
+  body::before { left: 0; --art: url("art/left.svg"); }
+  body::after { right: 0; --art: url("art/right.svg"); animation-delay: -7s; }
+  html::before { /* soft radial glow behind the artwork */
+    content: ""; position: fixed; inset: 0; z-index: -2; pointer-events: none;
+    background: radial-gradient(40vw 60vh at 12% 50%, rgb(229 72 77 / .08), transparent 70%),
+                radial-gradient(40vw 60vh at 88% 45%, rgb(127 167 217 / .08), transparent 70%);
+  }
+  html, body { background: transparent; }
+  html { background-color: var(--bg); }
+  .screen { background: var(--bg); box-shadow: 0 0 0 1px var(--line), 0 0 60px rgb(0 0 0 / .35); }
+}
+@media (min-width: 1100px) and (prefers-color-scheme: light) {
+  :root:not([data-theme="dark"]) { --art-a: rgb(200 40 46 / .45); --art-b: rgb(61 106 158 / .48); --art-glow: rgb(21 24 33 / .45); }
+}
+@keyframes art-scan { from { background-position: 150% 0, 0 0; } to { background-position: -150% 0, 0 0; } }
+@media (prefers-reduced-motion: reduce) { body::before, body::after { animation: none; } }

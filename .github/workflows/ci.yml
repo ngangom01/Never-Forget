@@ -73,7 +73,7 @@ jobs:
       - name: Publish only the app (not tests, docs or the add-on)
         run: |
           mkdir _site
-          cp -r index.html privacy.html styles.css manifest.json app.js crypto.js vault.js passkey.js sync.js icons.js config.js version.js sw.js vendor icons _site/
+          cp -r index.html privacy.html styles.css manifest.json app.js crypto.js vault.js passkey.js sync.js icons.js config.js version.js sw.js vendor icons art _site/
           cp -r splash _site/ 2>/dev/null || true
       - uses: actions/configure-pages@v5
       - uses: actions/upload-pages-artifact@v3
