@@ -10,3 +10,7 @@ export const HOME = 'https://vault.ngangom.org.uk/';
 const KNOWN = { 'vault.ngangom.org.uk': HOME, 'ngangom01.github.io': 'https://ngangom01.github.io/Never-Forget/' };
 export const APP_URL = KNOWN[location.hostname] || HOME;
 export const OLD_ADDRESS = location.hostname === 'ngangom01.github.io';
+
+// Token helper (worker/token-broker.js on Cloudflare) that keeps a lasting Google sign-in.
+// Empty: the app falls back to 1-hour sign-ins renewed by a quick redirect.
+export const TOKEN_BROKER = '';

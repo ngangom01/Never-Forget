@@ -56,7 +56,7 @@ def device(browser, name, passkey=True, w=390, hgt=844):
     ctx = browser.new_context(viewport={'width': w, 'height': hgt}, device_scale_factor=2)
     ctx.grant_permissions(['clipboard-read', 'clipboard-write'])
     ctx.route(re.compile(r'https://(www\.googleapis\.com|accounts\.google\.com)/.*'), google)
-    ctx.route('**/config.js', lambda r: r.fulfill(status=200, content_type='text/javascript', body="export const GOOGLE_CLIENT_ID = 'test-client.apps.googleusercontent.com';\nexport const APP_URL = 'http://localhost:8765/';\nexport const HOME = 'https://vault.ngangom.org.uk/';\nexport const OLD_ADDRESS = false;\n"))
+    ctx.route('**/config.js', lambda r: r.fulfill(status=200, content_type='text/javascript', body="export const GOOGLE_CLIENT_ID = 'test-client.apps.googleusercontent.com';\nexport const APP_URL = 'http://localhost:8765/';\nexport const HOME = 'https://vault.ngangom.org.uk/';\nexport const OLD_ADDRESS = false;\nexport const TOKEN_BROKER = '';\n"))
     # these flows type passwords on the lock screen, so the automatic Face ID prompt is switched off here
     ctx.add_init_script("localStorage.setItem('nf.autoPasskey','0')")
     pg = ctx.new_page()

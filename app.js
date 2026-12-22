@@ -119,6 +119,7 @@ async function onUnlocked(file, r) {
   Object.assign(S, { vk: r.vk, file, data: normalizeData(r.data), lastActivity: Date.now() });
   purgeExpired();
   await Icons.open(r.vk).catch(() => {});
+  await Sync.unlock(r.vk).catch(() => {});
   resetFails();
   go('list');
   syncNow();
@@ -198,12 +199,14 @@ function ago(ts) {
 const SILENT_AT = 'nf.silentAt';
 const SILENT_FAILED = /interaction_required|login_required|consent_required|account_selection_required/;
 function canSilentRenew() {
-  return syncOn() && navigator.onLine && Date.now() - parseInt(sessionStorage.getItem(SILENT_AT) || '0', 10) > 5 * 60000;
+  // With the token helper, renewal needs no redirect at all; a new sign-in is only needed if Google ended it.
+  return !Sync.brokered() && syncOn() && navigator.onLine && Date.now() - parseInt(sessionStorage.getItem(SILENT_AT) || '0', 10) > 5 * 60000;
 }
+const syncAccountEmail = () => { try { return JSON.parse(localStorage.getItem(SYNC_ACCOUNT))?.email || ''; } catch { return ''; } };
 function renewGoogle({ interactive = false } = {}) {
   if (!interactive && canSilentRenew() && !SILENT_FAILED.test(S.sync.error || '')) {
     sessionStorage.setItem(SILENT_AT, String(Date.now()));
-    Sync.startAuth('sync', { silent: true });
+    Sync.startAuth('sync', { silent: true, hint: syncAccountEmail() });
   } else {
     Sync.startAuth('sync');
   }
@@ -211,7 +214,7 @@ function renewGoogle({ interactive = false } = {}) {
 
 async function syncNow({ manual = false } = {}) {
   if (!syncOn() || !S.vk) return;
-  if (!Sync.token()) {
+  if (!Sync.token() && !Sync.hasLasting()) {
     setSync('auth', S.sync.error);
     if (manual) renewGoogle(); // "Sync now" / tapping the status line reconnects instead of doing nothing
     return;
@@ -244,6 +247,7 @@ async function syncNow({ manual = false } = {}) {
     if (['list', 'detail'].includes(S.view) && !document.querySelector('.modal-back') && !document.activeElement?.matches('input,textarea')) render();
   } catch (e) {
     setSync(e instanceof Sync.AuthError ? 'auth' : 'offline', String(e.message || e));
+    if (manual && e instanceof Sync.AuthError) renewGoogle(); // Google ended the sign-in: "Sync now" signs in again
   }
 }
 window.addEventListener('online', () => syncNow());
@@ -496,6 +500,7 @@ function lock(reason) {
   if (S.timers.clip) clearClipboard();
   clearInterval(S.timers.totp);
   Icons.close();
+  Sync.lock();
   S.vk?.fill(0);
   S.sel = null; document.body.classList.remove('selecting');
   S.vk = null; S.file = null; S.data = null; S.recoveryCode = null;
@@ -583,6 +588,7 @@ function setupScreen() {
     storeFile(v.file);
     Object.assign(S, { vk: v.vk, file: v.file, data, lastActivity: Date.now(), recoveryCode: v.recoveryCode });
     await Icons.open(v.vk).catch(() => {});
+    await Sync.unlock(v.vk).catch(() => {});
     navigator.storage?.persist?.().catch(() => {});
     go('recovery');
   };
@@ -805,6 +811,7 @@ async function restoreFromBackup() {
     storeFile(v.file);
     Object.assign(S, { vk: v.vk, file: v.file, data, lastActivity: Date.now(), recoveryCode: v.recoveryCode });
     await Icons.open(v.vk).catch(() => {});
+    await Sync.unlock(v.vk).catch(() => {});
     go('recovery');
   } catch { toast('Wrong password for that backup', 'bad'); }
 }
@@ -1629,7 +1636,7 @@ function settingsView() {
   const disableSync = async () => {
     const ok = await modal({ title: 'Turn off sync on this device?', text: 'Your vault stays on this device. The copy in Google Drive is not deleted. To move to another Google account, turn sync on again and pick that account.', ok: 'Turn off' });
     if (!ok) return;
-    localStorage.removeItem(SYNC_ON); localStorage.removeItem(SYNC_ACCOUNT); Sync.clearToken(); setSync('idle'); render();
+    localStorage.removeItem(SYNC_ON); localStorage.removeItem(SYNC_ACCOUNT); await Sync.forget(); setSync('idle'); render();
   };
   const resolveConflict = async () => {
     const r = await modal({ title: 'Different vault in Google Drive', text: 'Type REPLACE to overwrite the Google Drive vault with the one on this device. Make sure the other vault has nothing you need (you can restore it on another device first).', fields: [{ name: 'c', placeholder: 'REPLACE' }], ok: 'Replace cloud vault', danger: true });
@@ -1846,6 +1853,10 @@ async function boot() {
       ok: 'Copy code', cancel: 'Close',
     }).then((ok) => ok && copy(code, 'Code'));
     return;
+  }
+  // Code flow with the token helper: swap the one-time code for the lasting sign-in.
+  if (ret?.ok && ret.code && ['sync', 'restore'].includes(ret.purpose)) {
+    try { await Sync.exchange(ret.code); } catch (e) { ret.ok = false; ret.error = String(e.message || e); }
   }
   if (ret?.purpose === 'restore') {
     if (ret.ok) {

@@ -33,6 +33,7 @@ jobs:
         run: |
           node tests/crypto.test.mjs
           node tests/vault.test.mjs
+          node tests/worker.test.mjs
       - name: Raspberry Pi add-on compiles
         run: python -m py_compile never_forget_backup/run.py
       - name: Browser tests (uses the runner's Google Chrome)
@@ -44,6 +45,7 @@ jobs:
           python tests/e2e_icons.py . out/icons
           python tests/e2e_security.py . out/security
           python tests/e2e_passkey.py . out/passkey
+          python tests/e2e_broker.py . out/broker
       - name: Keep screenshots when something fails
         if: failure()
         uses: actions/upload-artifact@v4

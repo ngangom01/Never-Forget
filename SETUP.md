@@ -40,6 +40,10 @@ The vault has its own origin, so no other site or project can read its storage o
    and remove the ones marked *Old address*. If two-factor unlock is on, turn it off at the old address first (or use the recovery key).
 6. Pi add-on: nothing to do; it keeps working. Only when you get a new connection code, set `app_url` to `https://vault.ngangom.org.uk/`.
 
+## Staying signed in to Google (token helper)
+Without help, a web app only gets 1-hour Google sign-ins. The small Cloudflare Worker in `worker/` keeps the
+sign-in lasting; follow `worker/README.md`. The app works without it, but then renews by a quick redirect.
+
 ## 3. First device (e.g. iPhone)
 1. Open the app in Safari → Share → **Add to Home Screen**, then open it from the home screen.
 2. Create the vault with a strong master password (4–5 random words plus a number).
