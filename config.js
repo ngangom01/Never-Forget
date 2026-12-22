@@ -13,4 +13,4 @@ export const OLD_ADDRESS = location.hostname === 'ngangom01.github.io';
 
 // Token helper (worker/token-broker.js on Cloudflare) that keeps a lasting Google sign-in.
 // Empty: the app falls back to 1-hour sign-ins renewed by a quick redirect.
-export const TOKEN_BROKER = '';
+export const TOKEN_BROKER = 'https://token.ngangom.org.uk';
